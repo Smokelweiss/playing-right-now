@@ -1,0 +1,30 @@
+{
+  "name": "playing-right-now",
+  "displayName": "Playing Right Now",
+  "version": "0.1.0",
+  "author": "Smokelweiss",
+  "website": "https://github.com/Smokelweiss/playing-right-now",
+  "email": "",
+  "license": "GPL-3.0-or-later",
+  "minimumObsVersion": "33.0.0",
+  "dependencies": {
+    "obs-studio": {
+      "version": "33.0.0",
+      "baseUrl": "https://github.com/obsproject/obs-studio/releases/download",
+      "label": "OBS runtime"
+    },
+    "prebuilt": {
+      "version": "2026-10-23",
+      "baseUrl": "https://github.com/obsproject/obs-deps/releases/download",
+      "label": "Pre-Built obs-deps",
+      "hashes": {
+        "windows-x64": "c8c642c1070dc31ce9a0f1e4cef5bb992f4bff4882255788b5da12129e85caa7"
+      }
+    }
+  },
+  "platformConfig": {
+    "macos": {
+      "bundleId": "com.smokelweiss.playing-right-now"
+    }
+  }
+}

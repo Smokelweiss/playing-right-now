@@ -1,0 +1,339 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Playing Right Now — Default</title>
+<style>
+  :root {
+    --accent-a: #67e8f9;
+    --accent-b: #a78bfa;
+    --text: #f8fafc;
+    --muted: #a8b0bf;
+    --card: rgba(12, 14, 20, 0.78);
+    --radius: 20px;
+  }
+
+  html, body {
+    margin: 0;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: transparent;
+    font-family: "Segoe UI Variable Display", "Segoe UI", system-ui, -apple-system,
+                 "Helvetica Neue", Arial, sans-serif;
+    color: var(--text);
+  }
+
+  .overlay {
+    position: fixed;
+    inset: 0;
+    display: flex;
+    align-items: flex-end;
+    justify-content: flex-start;
+    padding: clamp(20px, 3vw, 64px);
+    box-sizing: border-box;
+  }
+
+  .card {
+    display: flex;
+    align-items: center;
+    gap: clamp(14px, 1.4vw, 24px);
+    max-width: min(880px, 92vw);
+    padding: clamp(14px, 1.2vw, 20px);
+    border-radius: var(--radius);
+    background: var(--card);
+    border: 1px solid rgba(255, 255, 255, 0.09);
+    box-shadow: 0 18px 50px rgba(0, 0, 0, 0.55), 0 2px 8px rgba(0, 0, 0, 0.4);
+    backdrop-filter: blur(14px) saturate(1.1);
+    opacity: 0;
+    transform: translateY(18px) scale(0.985);
+    transition: opacity 0.45s ease, transform 0.45s cubic-bezier(0.2, 0.7, 0.2, 1);
+    will-change: opacity, transform;
+  }
+
+  .card.visible {
+    opacity: 1;
+    transform: none;
+  }
+
+  .card.enter {
+    animation: enter 0.55s cubic-bezier(0.2, 0.7, 0.2, 1);
+  }
+
+  @keyframes enter {
+    0%   { opacity: 0; transform: translateY(22px) scale(0.97); }
+    60%  { opacity: 1; }
+    100% { opacity: 1; transform: none; }
+  }
+
+  .art {
+    position: relative;
+    flex: 0 0 auto;
+    width: clamp(88px, 7vw, 156px);
+    height: clamp(88px, 7vw, 156px);
+    border-radius: clamp(12px, 1vw, 18px);
+    overflow: hidden;
+    background: linear-gradient(135deg, rgba(103, 232, 249, 0.18), rgba(167, 139, 250, 0.18));
+    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08);
+  }
+
+  .art img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: none;
+  }
+
+  .art.has-art img { display: block; }
+  .art.has-art .placeholder { display: none; }
+
+  .placeholder {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: clamp(30px, 3vw, 54px);
+    color: rgba(255, 255, 255, 0.82);
+    text-shadow: 0 2px 14px rgba(0, 0, 0, 0.4);
+  }
+
+  .meta {
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: clamp(3px, 0.35vw, 7px);
+    flex: 1 1 auto;
+  }
+
+  .eyebrow {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-height: 16px;
+    font-size: clamp(10px, 0.72vw, 13px);
+    letter-spacing: 0.18em;
+    text-transform: uppercase;
+    color: var(--muted);
+    font-weight: 600;
+  }
+
+  .eq {
+    display: inline-flex;
+    align-items: flex-end;
+    gap: 3px;
+    height: 14px;
+  }
+
+  .eq i {
+    width: 3px;
+    height: 100%;
+    border-radius: 2px;
+    background: linear-gradient(to top, var(--accent-b), var(--accent-a));
+    transform-origin: bottom;
+    animation: bounce 1.05s ease-in-out infinite;
+  }
+
+  .eq i:nth-child(1) { animation-delay: -0.9s; }
+  .eq i:nth-child(2) { animation-delay: -0.55s; }
+  .eq i:nth-child(3) { animation-delay: -0.25s; }
+  .eq i:nth-child(4) { animation-delay: -0.7s; }
+
+  @keyframes bounce {
+    0%, 100% { transform: scaleY(0.35); opacity: 0.7; }
+    50%      { transform: scaleY(1); opacity: 1; }
+  }
+
+  .card.paused .eq i {
+    animation-play-state: paused;
+    transform: scaleY(0.35);
+    opacity: 0.55;
+  }
+
+  .source {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .title {
+    font-size: clamp(18px, 1.5vw, 32px);
+    font-weight: 700;
+    line-height: 1.2;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .artist {
+    font-size: clamp(14px, 1.05vw, 22px);
+    font-weight: 500;
+    color: #dbe1ea;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .album {
+    font-size: clamp(11px, 0.82vw, 15px);
+    color: var(--muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .progress {
+    margin-top: clamp(6px, 0.5vw, 10px);
+    height: 3px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.14);
+    overflow: hidden;
+  }
+
+  .progress > .bar {
+    height: 100%;
+    width: 0%;
+    border-radius: inherit;
+    background: linear-gradient(90deg, var(--accent-b), var(--accent-a));
+  }
+
+  .hidden { display: none !important; }
+</style>
+</head>
+<body>
+<div class="overlay">
+  <div class="card" id="card">
+    <div class="art" id="art">
+      <img id="art-img" alt="">
+      <span class="placeholder">♪</span>
+    </div>
+    <div class="meta">
+      <div class="eyebrow" id="eyebrow">
+        <span class="eq" id="eq"><i></i><i></i><i></i><i></i></span>
+        <span class="source hidden" id="source"></span>
+      </div>
+      <div class="title hidden" id="title"></div>
+      <div class="artist hidden" id="artist"></div>
+      <div class="album hidden" id="album"></div>
+      <div class="progress hidden" id="progress"><div class="bar" id="bar"></div></div>
+    </div>
+  </div>
+</div>
+<script>
+(function () {
+  "use strict";
+
+  var card = document.getElementById("card");
+  var artBox = document.getElementById("art");
+  var artImg = document.getElementById("art-img");
+  var titleEl = document.getElementById("title");
+  var artistEl = document.getElementById("artist");
+  var albumEl = document.getElementById("album");
+  var sourceEl = document.getElementById("source");
+  var progressEl = document.getElementById("progress");
+  var barEl = document.getElementById("bar");
+
+  var state = { positionMs: 0, durationMs: 0, playing: false, since: 0 };
+  var lastKey = "";
+  var lastArtwork = null;
+
+  function show(on) {
+    card.classList.toggle("visible", on);
+  }
+
+  function setText(el, value, visible) {
+    var text = value == null ? "" : String(value);
+    el.textContent = text;
+    el.classList.toggle("hidden", !visible || text.length === 0);
+  }
+
+  function friendlySource(data) {
+    var name = data.appName ? String(data.appName) : "";
+    name = name.replace(/\.exe$/i, "");
+    if (!name) {
+      name = data.appId ? String(data.appId).replace(/\.exe$/i, "") : "";
+    }
+    // Browser/SMTC sessions without an explicit AUMID arrive as a long hex
+    // string; it is not meaningful to a viewer, so the theme hides it.
+    if (/^(0x)?[0-9a-f]{12,}$/i.test(name)) return "";
+    return name;
+  }
+
+  function onUpdate(event) {
+    var data = event && event.detail;
+    if (!data || typeof data !== "object") return;
+
+    var options = data.options || {};
+    var playing = data.playing === true || data.status === "playing";
+
+    state.positionMs = Number(data.positionMs) || 0;
+    state.durationMs = Number(data.durationMs) || 0;
+    state.playing = playing;
+    state.since = performance.now();
+
+    card.classList.toggle("paused", !playing);
+
+    setText(titleEl, data.title, true);
+    setText(artistEl, data.artist, true);
+    setText(albumEl, data.album, options.album !== false && !!data.album);
+    setText(sourceEl, friendlySource(data), options.source !== false);
+
+    // Artwork is only sent when the theme option is on. Reusing the previous
+    // image avoids a flash on every position update.
+    if (options.artwork !== false) {
+      if (data.artwork && data.artwork !== lastArtwork) {
+        lastArtwork = data.artwork;
+        artImg.src = data.artwork;
+        artBox.classList.add("has-art");
+      } else if (!data.artwork) {
+        lastArtwork = null;
+        artImg.removeAttribute("src");
+        artBox.classList.remove("has-art");
+      }
+      artBox.classList.remove("hidden");
+    } else {
+      artBox.classList.add("hidden");
+    }
+
+    var hasProgress = options.progress !== false && state.durationMs > 0;
+    progressEl.classList.toggle("hidden", !hasProgress);
+    if (!hasProgress) barEl.style.width = "0%";
+
+    var key = [data.sourceId || "", data.title || "", data.artist || ""].join("\u0000");
+    if (key !== lastKey) {
+      lastKey = key;
+      card.classList.remove("enter");
+      void card.offsetWidth;
+      card.classList.add("enter");
+    }
+
+    show(true);
+  }
+
+  function onClear() {
+    lastKey = "";
+    lastArtwork = null;
+    show(false);
+  }
+
+  function frame() {
+    if (state.durationMs > 0) {
+      var elapsed = state.playing ? performance.now() - state.since : 0;
+      var position = Math.min(state.durationMs, state.positionMs + elapsed);
+      barEl.style.width = ((position / state.durationMs) * 100).toFixed(2) + "%";
+    } else {
+      barEl.style.width = "0%";
+    }
+    requestAnimationFrame(frame);
+  }
+
+  window.addEventListener("obsNowPlayingUpdate", onUpdate);
+  window.addEventListener("obsNowPlayingClear", onClear);
+
+  // The browser source may start hidden; the plugin re-sends on activate.
+  show(false);
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>

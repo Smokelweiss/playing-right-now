@@ -1,0 +1,27 @@
+{
+  "manifest_version": 3,
+  "name": "Playing Right Now",
+  "version": "0.1.0",
+  "description": "Reports the current page's media session to the Playing Right Now OBS plugin. No network access, no analytics.",
+  "permissions": ["nativeMessaging", "tabs"],
+  "host_permissions": ["<all_urls>"],
+  "background": {
+    "service_worker": "src/background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "js": ["src/content-main.js"],
+      "run_at": "document_start",
+      "world": "MAIN",
+      "all_frames": false
+    },
+    {
+      "matches": ["<all_urls>"],
+      "js": ["src/content-bridge.js"],
+      "run_at": "document_start",
+      "all_frames": false
+    }
+  ],
+  "minimum_chrome_version": "111"
+}

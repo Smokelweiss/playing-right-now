@@ -1,0 +1,136 @@
+# Build
+
+Requirements: CMake 3.28+, a C++20 compiler, OBS Studio 33+ installed (its
+`obs.dll`/`libobs.so`/`libobs.dylib` is the link target), and the platform SDK.
+
+| Platform | Toolchain |
+| --- | --- |
+| Windows | Visual Studio 2022+ (MSVC) + Windows SDK; Ninja recommended |
+| Linux | GCC 11+ / Clang 14+, `libobs-dev`, `libglib2.0-dev`, `ninja-build` |
+| macOS | Xcode 15+, `libobs` from OBS.app |
+
+The plugin builds against libobs headers only; no Qt, no frontend API.
+
+## Windows (local, verified)
+
+OBS ships `obs.dll` but no headers or import library. The helper script
+`tools/bootstrap-obs-deps.ps1` sparse-clones the libobs headers from the OBS
+release tag and generates an import library from the installed DLL:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File tools\bootstrap-obs-deps.ps1
+```
+
+Then configure and build:
+
+```powershell
+cmd /c 'call "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat" >nul && cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DOBS_PLUGIN_DEPS_PATH=<repo>\.build-deps\obs-deps && cmake --build build --parallel'
+```
+
+Outputs in `build/lib/` and `build/rundir/RelWithDebInfo/bin/`:
+
+- `playing-right-now.dll` — the plugin module;
+- `playing-right-now-cli.exe` — headless detector;
+- `prn-tests.exe` — unit tests.
+
+Install (OBS 33+ layout):
+
+```powershell
+cmake --install build --prefix "$env:ProgramData\obs-studio\plugins\playing-right-now"
+```
+
+That copies `playing-right-now.dll` and `data/` next to it. Restart OBS and add
+the source **Playing Right Now**.
+
+### Running OBS for verification
+
+OBS must be started with the OBS binary directory as the process working
+directory, otherwise a hidden dialog (`Failed to find locale/en-US.ini`) blocks
+startup:
+
+```powershell
+Start-Process "C:\Program Files\obs-studio\bin\64bit\obs64.exe" `
+  -WorkingDirectory "C:\Program Files\obs-studio\bin\64bit" `
+  -ArgumentList "--disable-shutdown-check","--minimize-to-tray"
+```
+
+Check `%APPDATA%\obs-studio\logs\*.txt` for
+`[playing-right-now] version 0.1.0 loaded`.
+
+## Linux
+
+```bash
+sudo apt install build-essential cmake ninja-build libglib2.0-dev \
+  libobs-dev            # or the distro equivalent
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo
+cmake --build build --parallel
+ctest --test-dir build --output-on-failure
+cmake --install build --prefix ~/.config/obs-studio/plugins/playing-right-now
+```
+
+`libobs-dev` may not exist in every distribution. On Arch: `obs-studio` provides
+`libobs`. If CMake cannot find libobs, pass
+`-DOBS_PLUGIN_DEPS_PATH=/usr` (or the prefix that contains `include/obs` and the
+library).
+
+## macOS
+
+```bash
+brew install cmake ninja
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+  -DOBS_PLUGIN_DEPS_PATH="/Applications/OBS.app/Contents"
+cmake --build build --parallel
+```
+
+The plugin is built as a `.plugin` bundle and installed into
+`~/Library/Application Support/obs-studio/plugins/`.
+
+macOS is **preview**: CI compiles it, runtime behaviour is unverified.
+
+## Tests
+
+```powershell
+.\build\rundir\RelWithDebInfo\bin\prn-tests.exe
+```
+
+or `ctest --test-dir build --output-on-failure`. Tests cover the selector
+(hysteresis, pause grace, clear), source filters, the JSON reader/escape and the
+JSON contract helpers. They need no OBS installation.
+
+The CLI, native host and tests can be built without libobs (useful in CI or on a
+machine without OBS development files):
+
+```powershell
+cmake -S . -B build -G Ninja -DBUILD_OBS_PLUGIN=OFF
+cmake --build build --parallel
+```
+
+The plugin module itself is skipped in that mode; everything else builds.
+
+## Browser extension
+
+`tools\package-extension.ps1` / `tools\package-extension.sh` assemble loadable
+Chrome and Firefox folders under `dist/`. Registration of the native messaging
+host is handled by `tools\install-extension.ps1` / `tools\install-extension.sh`;
+see [extension/README.md](../extension/README.md).
+
+## Headless detector
+
+```powershell
+.\build\rundir\RelWithDebInfo\bin\playing-right-now-cli.exe --once
+.\build\rundir\RelWithDebInfo\bin\playing-right-now-cli.exe --watch --interval 250
+```
+
+It prints one line per state change and is the fastest way to check a backend
+without starting OBS.
+
+## Delegate
+
+`CMakePresets.json` contains `windows-x64`, `ubuntu-x64` and `macos` presets for
+IDE use; the commands above are the canonical ones.
+
+## Packaging
+
+`tools/package.ps1` and `tools/package.sh` build a release archive for the
+current platform. CI does the same and attaches the archives to GitHub
+releases; see [UPDATES.md](UPDATES.md).

@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Playing Right Now — Ticker</title>
+<style>
+  html, body {
+    margin: 0;
+    height: 100%;
+    background: transparent;
+    overflow: hidden;
+    font-family: "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif;
+  }
+  .bar {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: clamp(44px, 5vh, 64px);
+    display: flex;
+    align-items: center;
+    background: linear-gradient(90deg, rgba(8, 10, 16, .94), rgba(8, 10, 16, .82));
+    border-top: 2px solid rgba(103, 232, 249, .65);
+    overflow: hidden;
+    opacity: 0;
+    transition: opacity .35s ease;
+  }
+  .bar.on { opacity: 1; }
+  .tag {
+    flex: 0 0 auto;
+    padding: 0 clamp(12px, 1.2vw, 22px);
+    height: 100%;
+    display: flex;
+    align-items: center;
+    color: #0b1220;
+    background: linear-gradient(90deg, #67e8f9, #a78bfa);
+    font-size: clamp(11px, .9vw, 15px);
+    font-weight: 800;
+    letter-spacing: .16em;
+    text-transform: uppercase;
+  }
+  .viewport {
+    position: relative;
+    flex: 1 1 auto;
+    height: 100%;
+    overflow: hidden;
+    mask-image: linear-gradient(90deg, transparent, #000 3%, #000 97%, transparent);
+    -webkit-mask-image: linear-gradient(90deg, transparent, #000 3%, #000 97%, transparent);
+  }
+  .track {
+    position: absolute;
+    top: 50%;
+    left: 0;
+    transform: translate(0, -50%);
+    white-space: nowrap;
+    color: #f8fafc;
+    font-size: clamp(16px, 1.35vw, 26px);
+    font-weight: 600;
+  }
+  .track .artist { color: #a5f3fc; }
+  .track .sep { color: #64748b; margin: 0 .5em; }
+  @keyframes scroll {
+    from { transform: translate(var(--start, 100vw), -50%); }
+    to   { transform: translate(var(--end, -100%), -50%); }
+  }
+  .track.scrolling { animation: scroll var(--duration, 14s) linear infinite; }
+  .eq { display: inline-flex; align-items: flex-end; gap: 2px; height: 14px; margin-right: 10px; }
+  .eq i { width: 3px; height: 100%; background: #67e8f9; border-radius: 2px;
+    transform-origin: bottom; animation: bounce 1s ease-in-out infinite; }
+  .eq i:nth-child(2) { animation-delay: -.6s; background: #a78bfa; }
+  .eq i:nth-child(3) { animation-delay: -.3s; }
+  .bar.paused .eq i { animation-play-state: paused; transform: scaleY(.3); }
+  @keyframes bounce { 0%,100% { transform: scaleY(.35); } 50% { transform: scaleY(1); } }
+  .hidden { display: none !important; }
+</style>
+</head>
+<body>
+<div class="bar" id="bar">
+  <div class="tag" id="tag">Now playing</div>
+  <div class="viewport" id="viewport">
+    <div class="track" id="track">
+      <span class="eq"><i></i><i></i><i></i></span><span id="label"></span>
+    </div>
+  </div>
+</div>
+<script>
+(function () {
+  "use strict";
+  var bar = document.getElementById("bar");
+  var track = document.getElementById("track");
+  var label = document.getElementById("label");
+  var viewport = document.getElementById("viewport");
+  var tag = document.getElementById("tag");
+
+  function rebuild(data) {
+    var options = data.options || {};
+    label.textContent = "";
+    if (data.artist) {
+      var a = document.createElement("span");
+      a.className = "artist";
+      a.textContent = data.artist;
+      label.appendChild(a);
+      var s = document.createElement("span");
+      s.className = "sep";
+      s.textContent = "\u2014";
+      label.appendChild(s);
+    }
+    var t = document.createElement("span");
+    t.textContent = data.title || "";
+    label.appendChild(t);
+    if (options.source && data.appName) {
+      var app = document.createElement("span");
+      app.className = "sep";
+      app.textContent = "\u00b7 " + String(data.appName).replace(/\.exe$/i, "");
+      label.appendChild(app);
+    }
+    tag.textContent = data.playing === true ? "Now playing" : "Paused";
+
+    // Start the marquee from the right edge when the text is wider than the
+    // viewport, otherwise show it statically.
+    track.classList.remove("scrolling");
+    var width = track.scrollWidth;
+    var visible = viewport.clientWidth;
+    if (width > visible) {
+      track.style.setProperty("--start", visible + "px");
+      track.style.setProperty("--end", "-" + width + "px");
+      track.style.setProperty("--duration", Math.max(10, width / 55) + "s");
+      track.classList.add("scrolling");
+    }
+  }
+
+  function onUpdate(event) {
+    var d = event.detail || {};
+    lastData = d;
+    rebuild(d);
+    bar.classList.toggle("paused", d.playing !== true);
+    bar.classList.add("on");
+  }
+  function onClear() { bar.classList.remove("on"); }
+
+  window.addEventListener("obsNowPlayingUpdate", onUpdate);
+  window.addEventListener("obsNowPlayingClear", onClear);
+  window.addEventListener("resize", function () {
+    if (bar.classList.contains("on")) rebuild(lastData || {});
+  });
+
+  var lastData = null;
+})();
+</script>
+</body>
+</html>

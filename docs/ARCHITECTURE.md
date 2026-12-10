@@ -1,0 +1,143 @@
+# Architecture
+
+```
+OBS source "playing_right_now"
+  ├── DetectionService (platform backend)          background thread
+  │     ├── Windows: SMTC + Core Audio
+  │     ├── Linux:   MPRIS over D-Bus
+  │     └── macOS:   MediaRemoteAdapter child / AppleScript
+  ├── HTTP adapters (VLC, MPC-HC, Beefweb)         own background thread
+  ├── Selector (pure logic, per-source)
+  └── private browser_source  ← javascript_event ← JSON state
+```
+
+## Threading
+
+- **OBS render/UI thread** only creates/destroys the source and handles
+  properties. It never waits for a player.
+- **Worker thread** (one per source) polls `DetectionService::poll()`, runs the
+  source filter and selector, and publishes at most one event per changed state.
+  Poll interval defaults to 200 ms and is configurable (50–2000 ms).
+- **Platform thread** inside the backend. Windows SMTC runs in an MTA worker
+  with a 500 ms refresh; Linux uses a private GDBus connection; macOS reads a
+  child process' stdout.
+- **Adapter thread** probes localhost endpoints every 1500 ms with a 250 ms
+  timeout. A hung or hostile local server cannot stall the overlay.
+
+The event contract between the selector and the overlay is documented in
+[STATE.md](STATE.md). Publishing uses the obs-browser proc handler:
+
+```cpp
+calldata_set_string(&cd, "eventName", "obsNowPlayingUpdate");
+calldata_set_string(&cd, "jsonString", json.c_str());
+proc_handler_call(browser_proc_handler, "javascript_event", &cd);
+```
+
+obs-browser parses `jsonString` and dispatches it as `detail` of a DOM
+`CustomEvent`. That is why the plugin links only libobs and never Qt.
+
+## Windows: SMTC + Core Audio
+
+`Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager`
+enumerates per-app media sessions. For each session the backend reads playback
+info (status, position, rate), the media properties (title, artist, album,
+track numbers, genres, thumbnail) and the owning process id.
+
+SMTC alone cannot tell whether an app is *audible*: several apps may have a
+session. Core Audio (`IAudioSessionManager2` →
+`IAudioSessionEnumerator` → `IAudioSessionControl2::GetProcessId` +
+`IAudioMeterInformation::GetPeakValue`) provides the audio level per process. It
+is exposed as `audio_level` (0–100) and fed into the selector score.
+
+Thumbnails are read as a stream and embedded as `data:<mime>;base64,…`, so the
+overlay needs no second request. The backend avoids re-encoding on every poll:
+the artwork is only updated when its reference changes.
+
+Opt-in tracing: set `PRN_TRACE=1` in the OBS environment to get per-session
+diagnostics on stderr.
+
+## Linux: MPRIS over D-Bus
+
+The backend opens its own GDBus connection, lists `org.mpris.MediaPlayer2.*`
+names, and reads `Metadata`, `PlaybackStatus`, `Position`, `Rate`. Artwork comes
+from `mpris:artUrl`. Players whose proxy fails three consecutive times are
+blacklisted until they reappear on the bus.
+
+D-Bus calls use short timeouts and run on the backend thread, never on OBS'
+thread.
+
+## macOS: preview
+
+The primary path is the BSD-3-Clause `MediaRemoteAdapter` helper
+([ungive/mediaremote-adapter](https://github.com/ungive/mediaremote-adapter)):
+the plugin starts it and reads one JSON object per line. If the helper is absent,
+a minimal AppleScript fallback queries Spotify and Music and emits the same
+fields separated by `~|~`.
+
+macOS is **preview**: it is built in CI, but runtime behaviour is not verified on
+real hardware yet.
+
+## Selector
+
+Candidates are scored:
+
+| Signal | Score |
+| --- | --- |
+| `playing` | +3 |
+| `paused` | +1 |
+| audio level > 8 | up to +8 (graded, `min(8, level/12)`) |
+| metadata newer than 15 s | +1 |
+| pinned source | wins unconditionally |
+| ignored source (`!id`) | excluded |
+
+Switching rules:
+
+- A challenger must lead the current source by `lead_margin` (2) for
+  `switch_hold_ms` (1500 ms) before it takes over. A source that is already
+  playing does not freeze switching forever.
+- When the current source pauses, it is kept for `pause_grace_ms` (5 s) so a
+  short pause does not swap the overlay to another app.
+- When it stops, the overlay clears after `stop_grace_ms` (3 s).
+- No candidates → `obsNowPlayingClear`.
+
+The selector is pure logic with an injected clock, covered by unit tests.
+
+## Source filter
+
+`source_filter` is a comma-separated, case-insensitive list matched against
+`app_name`, `app_id` and `source_id`:
+
+- A pattern without `*`/`?` matches as a substring: `vlc` matches `vlc.exe`.
+- A pattern with `*`/`?` matches the whole field: `*spotify*`, `firefox*`.
+- Empty list means "all sources".
+
+Implementation: `src/core/filter.cpp`, unit tested.
+
+## Overlay options
+
+Source properties: theme, source filter, poll interval, show artwork, show
+album, show source app, show status, show progress. Options are re-read on
+`update()` and the next payload is re-published (`republish` flag), so toggling
+does not require the player to change track.
+
+## HTTP adapters
+
+See [ADAPTERS.md](ADAPTERS.md). They are composite: the platform backend stays
+primary, adapters append candidates. Duplicate title+artist pairs from an
+adapter and a system session are deduplicated in favour of the system session
+(it has artwork and audio level).
+
+## Extension (optional)
+
+A browser extension can report `navigator.mediaSession` metadata for browsers
+whose session never reaches the OS. It speaks Chrome native messaging to a local
+host; the host writes a small JSON file that the plugin polls. No socket is
+opened and no data leaves the machine. See `extension/README.md`.
+
+## Dependencies
+
+- libobs (headers + import library) only.
+- Windows SDK (`winhttp`, `windowsapp`, `ole32`, `oleaut32`, `uuid`).
+- Linux: GIO (`gio-2.0`, GDBus), pulled through pkg-config.
+- macOS: Foundation / CoreAudio / AudioToolbox frameworks.
+- No Qt, no obs-frontend-api, no JSON library, no HTTP library.

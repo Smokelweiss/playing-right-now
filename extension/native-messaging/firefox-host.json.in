@@ -1,0 +1,9 @@
+{
+  "name": "com.smokelweiss.playing_right_now",
+  "description": "Playing Right Now native messaging host",
+  "path": "__HOST_PATH__",
+  "type": "stdio",
+  "allowed_extensions": [
+    "playing-right-now@smokelweiss.com"
+  ]
+}

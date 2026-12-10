@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Playing Right Now — Minimal</title>
+<style>
+  html, body {
+    margin: 0;
+    height: 100%;
+    background: transparent;
+    overflow: hidden;
+    font-family: "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif;
+    color: #fff;
+  }
+  .line {
+    position: fixed;
+    left: clamp(24px, 3vw, 64px);
+    bottom: clamp(18px, 2.4vw, 56px);
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    opacity: 0;
+    transform: translateY(8px);
+    transition: opacity .4s ease, transform .4s ease;
+    text-shadow: 0 2px 14px rgba(0, 0, 0, .75);
+    max-width: 88vw;
+  }
+  .line.on { opacity: 1; transform: none; }
+  .dot {
+    width: .55em;
+    height: .55em;
+    border-radius: 50%;
+    background: #67e8f9;
+    box-shadow: 0 0 14px rgba(103, 232, 249, .9);
+    flex: 0 0 auto;
+    animation: pulse 1.8s ease-in-out infinite;
+  }
+  .dot.paused { animation: none; background: #94a3b8; box-shadow: none; }
+  @keyframes pulse { 50% { opacity: .35; } }
+  .text {
+    font-size: clamp(20px, 1.9vw, 40px);
+    font-weight: 650;
+    line-height: 1.15;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .artist { color: #a5f3fc; }
+  .sep { color: #64748b; margin: 0 .35em; }
+</style>
+</head>
+<body>
+<div class="line" id="line">
+  <span class="dot" id="dot"></span>
+  <span class="text" id="text"></span>
+</div>
+<script>
+(function () {
+  "use strict";
+  var line = document.getElementById("line");
+  var dot = document.getElementById("dot");
+  var text = document.getElementById("text");
+
+  function onUpdate(event) {
+    var d = event.detail || {};
+    var options = d.options || {};
+    text.textContent = "";
+    if (d.artist) {
+      var artist = document.createElement("span");
+      artist.className = "artist";
+      artist.textContent = d.artist;
+      text.appendChild(artist);
+      var sep = document.createElement("span");
+      sep.className = "sep";
+      sep.textContent = "\u2014";
+      text.appendChild(sep);
+    }
+    var title = document.createElement("span");
+    title.textContent = d.title || "";
+    text.appendChild(title);
+    if (options.source && d.appName) {
+      var app = document.createElement("span");
+      app.className = "sep";
+      app.textContent = "\u00b7 " + String(d.appName).replace(/\.exe$/i, "");
+      text.appendChild(app);
+    }
+    dot.classList.toggle("paused", d.playing !== true);
+    line.classList.add("on");
+  }
+
+  function onClear() { line.classList.remove("on"); }
+
+  window.addEventListener("obsNowPlayingUpdate", onUpdate);
+  window.addEventListener("obsNowPlayingClear", onClear);
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,131 @@
+/*
+ * Playing Right Now
+ * Copyright (C) 2026 Smokelweiss
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
+#include "test_framework.hpp"
+
+#include "core/selector.hpp"
+
+namespace {
+
+prn::NowPlayingState make(const char *id, prn::PlaybackStatus status, int audio = 0, int64_t updated = -1)
+{
+  prn::NowPlayingState st;
+  st.valid = true;
+  st.source_id = id;
+  st.app_id = id;
+  st.title = "Track";
+  st.artist = "Artist";
+  st.status = status;
+  st.audio_level = audio;
+  st.updated_at_ms = updated;
+  return st;
+}
+
+} // namespace
+
+PRN_TEST(selector_ignores_empty_candidates)
+{
+  prn::Selector selector;
+  const auto d = selector.update({}, 0);
+  PRN_CHECK(!d.changed);
+  PRN_CHECK(selector.current_source().empty());
+}
+
+PRN_TEST(selector_picks_playing_source_immediately)
+{
+  prn::Selector selector;
+  const auto d = selector.update({make("a", prn::PlaybackStatus::Playing, 40, 100)}, 100);
+  PRN_CHECK(d.changed);
+  PRN_CHECK(selector.current_source() == "a");
+}
+
+PRN_TEST(selector_keeps_paused_source_within_grace)
+{
+  prn::Selector selector;
+  selector.update({make("a", prn::PlaybackStatus::Playing, 40, 100)}, 100);
+  auto cands = std::vector<prn::NowPlayingState>{make("a", prn::PlaybackStatus::Paused, 0, 100),
+                                                 make("b", prn::PlaybackStatus::Playing, 60, 4000)};
+  const auto d = selector.update(cands, 4000);
+  PRN_CHECK(!d.changed);
+  PRN_CHECK(selector.current_source() == "a");
+}
+
+PRN_TEST(selector_clear_after_stop_grace)
+{
+  prn::Selector selector;
+  selector.update({make("a", prn::PlaybackStatus::Playing, 40, 100)}, 100);
+  auto d = selector.update({}, 100 + 2999);
+  PRN_CHECK(!d.cleared);
+  d = selector.update({}, 100 + 3001);
+  PRN_CHECK(d.cleared);
+  PRN_CHECK(selector.current_source().empty());
+}
+
+PRN_TEST(selector_pin_wins)
+{
+  prn::Selector selector;
+  selector.set_pin("b");
+  const auto d = selector.update({make("a", prn::PlaybackStatus::Playing, 80, 100),
+                                  make("b", prn::PlaybackStatus::Paused, 0, 100)},
+                                100);
+  PRN_CHECK(d.changed);
+  PRN_CHECK(selector.current_source() == "b");
+}
+
+PRN_TEST(selector_ignore_skips_source)
+{
+  prn::Selector selector;
+  selector.set_ignore("a");
+  const auto d = selector.update({make("a", prn::PlaybackStatus::Playing, 80, 100),
+                                  make("b", prn::PlaybackStatus::Playing, 40, 100)},
+                                100);
+  PRN_CHECK(d.changed);
+  PRN_CHECK(selector.current_source() == "b");
+}
+
+PRN_TEST(selector_hysteresis_requires_hold)
+{
+  prn::Selector selector;
+  // "a" plays with audio; switch to "b" briefly, then back: no switch.
+  selector.update({make("a", prn::PlaybackStatus::Playing, 40, 100)}, 1000);
+
+  auto both = std::vector<prn::NowPlayingState>{make("a", prn::PlaybackStatus::Playing, 40, 1500),
+                                                make("b", prn::PlaybackStatus::Playing, 70, 1500)};
+  auto d = selector.update(both, 1500);
+  PRN_CHECK(!d.changed); // leader clock starts, nothing switches yet
+
+  d = selector.update(both, 1500 + 1400);
+  PRN_CHECK(!d.changed); // still inside switch_hold_ms
+
+  d = selector.update(both, 1500 + 1600);
+  PRN_CHECK(d.changed);
+  PRN_CHECK(selector.current_source() == "b");
+}
+
+PRN_TEST(selector_does_not_switch_without_margin)
+{
+  prn::Selector selector;
+  selector.update({make("a", prn::PlaybackStatus::Playing, 40, 100)}, 100);
+  // "b" scores equal (both playing, no audio) -> no lead margin -> stay on "a".
+  auto both = std::vector<prn::NowPlayingState>{make("a", prn::PlaybackStatus::Playing, 0, 100),
+                                                make("b", prn::PlaybackStatus::Playing, 0, 100)};
+  for (int64_t t = 1000; t <= 5000; t += 500) {
+    const auto d = selector.update(both, t);
+    PRN_CHECK(!d.changed);
+  }
+  PRN_CHECK(selector.current_source() == "a");
+}
+
+PRN_TEST(selector_lower_score_never_switches)
+{
+  prn::Selector selector;
+  selector.update({make("a", prn::PlaybackStatus::Playing, 80, 100)}, 100);
+  auto both = std::vector<prn::NowPlayingState>{make("a", prn::PlaybackStatus::Playing, 80, 100),
+                                                make("b", prn::PlaybackStatus::Paused, 0, 100)};
+  const auto d = selector.update(both, 5000);
+  PRN_CHECK(!d.changed);
+  PRN_CHECK(selector.current_source() == "a");
+}
+

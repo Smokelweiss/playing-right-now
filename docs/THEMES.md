@@ -1,0 +1,80 @@
+# Writing a theme
+
+A theme is a folder containing `index.html` plus any assets. It is loaded in an
+OBS browser source, so it is ordinary HTML/CSS/JS with no build step. The state
+contract is in [STATE.md](STATE.md).
+
+## Where themes live
+
+```
+<plugin root>/data/themes/<name>/index.html
+```
+
+The `theme` property accepts:
+
+- a theme name (`default`, `minimal`, …) — resolved under `data/themes/`;
+- a path to a folder or an `.html` file, absolute or relative to the plugin;
+- a full `http://`, `https://` or `file://` URL.
+
+A missing theme falls back to `default` and logs a warning. When editing a theme
+on disk, use the source properties "Refresh" workflow: changing the theme value
+and applying reloads the browser source. There is no live CSS reload.
+
+## Canvas
+
+The browser source is created at 1920×1080 with 30 fps, transparent background,
+`shutdown=false`. The theme should fill the canvas and position its content
+itself. OBS scales the source, so use `clamp()`/`vmin` rather than fixed pixels
+if the overlay must look right at any size.
+
+## Minimal theme
+
+```html
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8">
+<style>
+  html, body { margin: 0; height: 100%; background: transparent;
+    font: 600 clamp(18px, 1.6vw, 34px)/1.25 system-ui, sans-serif; color: #fff; }
+  #line { position: fixed; left: 40px; bottom: 40px; opacity: 0;
+    transition: opacity .35s ease; text-shadow: 0 2px 12px #000; }
+  #line.on { opacity: 1; }
+</style></head>
+<body><div id="line"></div>
+<script>
+  const line = document.getElementById("line");
+  window.addEventListener("obsNowPlayingUpdate", (event) => {
+    const d = event.detail;
+    line.textContent = d.artist ? d.artist + " — " + d.title : d.title;
+    line.classList.add("on");
+  });
+  window.addEventListener("obsNowPlayingClear", () => line.classList.remove("on"));
+</script></body>
+</html>
+```
+
+## Rules that keep themes robust
+
+1. Never call `JSON.parse(event.detail)`; it is already an object.
+2. Never assume `album`, `artwork`, `artist` or `durationMs` exist.
+3. Start with the overlay hidden and reveal it on the first update.
+4. Escape text with `textContent`, not `innerHTML`, to avoid breaking on quotes.
+5. Do not fetch remote resources; themes must work offline.
+6. Do not use `visibilitychange` or timers to detect playback; clear is an event.
+
+## Localization
+
+The plugin UI is translated (`data/locale/en-US.ini`, `ru-RU.ini`). Theme text is
+the theme author's responsibility; `default` is language-neutral.
+
+## Bundled themes
+
+| Name | Description |
+| --- | --- |
+| `default` | Artwork card, animated equalizer, progress bar. |
+| `minimal` | One line, lower-left, no artwork. |
+| `ticker` | Marquee line for narrow strips. |
+| `square` | Album-art square with a caption strip. |
+
+Copy a bundled theme as the starting point: it already handles paused artwork,
+progress interpolation and clear.

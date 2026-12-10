@@ -1,0 +1,180 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Playing Right Now — Square</title>
+<style>
+  html, body {
+    margin: 0;
+    height: 100%;
+    background: transparent;
+    overflow: hidden;
+    font-family: "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif;
+  }
+  .tile {
+    position: fixed;
+    right: clamp(20px, 2.4vw, 52px);
+    bottom: clamp(20px, 2.4vw, 52px);
+    width: clamp(220px, 15vw, 340px);
+    aspect-ratio: 1 / 1;
+    border-radius: 18px;
+    overflow: hidden;
+    background: #0b1220;
+    box-shadow: 0 22px 60px rgba(0, 0, 0, .6);
+    opacity: 0;
+    transform: translateY(14px) scale(.97);
+    transition: opacity .4s ease, transform .4s ease;
+  }
+  .tile.on { opacity: 1; transform: none; }
+  .art { position: absolute; inset: 0; }
+  .art img { width: 100%; height: 100%; object-fit: cover; display: none; }
+  .art.has-art img { display: block; }
+  .art.has-art .placeholder { display: none; }
+  .placeholder {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 64px;
+    color: rgba(255, 255, 255, .55);
+    background: linear-gradient(140deg, #1e293b, #0f172a);
+  }
+  .caption {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    padding: 16px 18px 18px;
+    background: linear-gradient(to top, rgba(6, 9, 16, .94) 55%, rgba(6, 9, 16, 0));
+  }
+  .title {
+    color: #fff;
+    font-size: clamp(15px, 1vw, 21px);
+    font-weight: 700;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .artist {
+    color: #b6c2d4;
+    font-size: clamp(12px, .78vw, 16px);
+    font-weight: 500;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    margin-top: 2px;
+  }
+  .album {
+    color: #8b98ad;
+    font-size: clamp(10px, .66vw, 13px);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    margin-top: 4px;
+  }
+  .progress {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: 4px;
+    background: rgba(255, 255, 255, .16);
+  }
+  .progress .bar {
+    height: 100%;
+    width: 0%;
+    background: linear-gradient(90deg, #67e8f9, #a78bfa);
+  }
+  .hidden { display: none !important; }
+  .tile.paused .art { filter: saturate(.6) brightness(.75); }
+  .tile.paused .caption::before {
+    content: "PAUSED";
+    position: absolute;
+    right: 18px;
+    top: -26px;
+    font-size: 11px;
+    letter-spacing: .18em;
+    color: #e2e8f0;
+    background: rgba(8, 12, 20, .85);
+    padding: 3px 7px;
+    border-radius: 5px;
+  }
+</style>
+</head>
+<body>
+<div class="tile" id="tile">
+  <div class="art" id="art">
+    <img id="img" alt="">
+    <span class="placeholder">&#9835;</span>
+  </div>
+  <div class="caption">
+    <div class="title" id="title"></div>
+    <div class="artist" id="artist"></div>
+    <div class="album hidden" id="album"></div>
+  </div>
+  <div class="progress hidden" id="progress"><div class="bar" id="bar"></div></div>
+</div>
+<script>
+(function () {
+  "use strict";
+  var tile = document.getElementById("tile");
+  var art = document.getElementById("art");
+  var img = document.getElementById("img");
+  var title = document.getElementById("title");
+  var artist = document.getElementById("artist");
+  var album = document.getElementById("album");
+  var progress = document.getElementById("progress");
+  var bar = document.getElementById("bar");
+
+  var position = 0, duration = 0, playing = false, since = 0;
+  var lastArt = null;
+
+  function onUpdate(event) {
+    var d = event.detail || {};
+    var options = d.options || {};
+    playing = d.playing === true;
+    position = Number(d.positionMs) || 0;
+    duration = Number(d.durationMs) || 0;
+    since = performance.now();
+
+    title.textContent = d.title || "";
+    artist.textContent = d.artist || "";
+    artist.classList.toggle("hidden", !d.artist);
+    album.textContent = d.album || "";
+    album.classList.toggle("hidden", !(options.album !== false && d.album));
+
+    if (options.artwork !== false && d.artwork) {
+      if (d.artwork !== lastArt) {
+        lastArt = d.artwork;
+        img.src = d.artwork;
+      }
+      art.classList.add("has-art");
+    } else {
+      lastArt = null;
+      img.removeAttribute("src");
+      art.classList.remove("has-art");
+    }
+
+    progress.classList.toggle("hidden", !(options.progress !== false && duration > 0));
+    tile.classList.toggle("paused", !playing);
+    tile.classList.add("on");
+  }
+
+  function onClear() { tile.classList.remove("on"); lastArt = null; }
+
+  function frame() {
+    if (duration > 0) {
+      var now = position + (playing ? performance.now() - since : 0);
+      bar.style.width = (Math.min(1, now / duration) * 100).toFixed(2) + "%";
+    }
+    requestAnimationFrame(frame);
+  }
+
+  window.addEventListener("obsNowPlayingUpdate", onUpdate);
+  window.addEventListener("obsNowPlayingClear", onClear);
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>

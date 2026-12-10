@@ -1,0 +1,52 @@
+# Known limitations
+
+## All platforms
+
+- **OBS Studio 33.0.0+ only.** The source relies on the private
+  `browser_source` proc handler `javascript_event`; older OBS builds do not
+  expose it in the same way.
+- The overlay needs the OBS browser source (`obs-browser`) to be available.
+  Without it the source renders an empty transparent frame and logs a warning.
+- Binary releases are **unsigned**. Windows SmartScreen and macOS Gatekeeper
+  will warn on first run.
+- Only sources that publish a *system media session* (or a supported local
+  web interface) are detected. A player that keeps metadata entirely private is
+  invisible to the plugin.
+- DRM-protected playback (Netflix and similar) usually publishes no metadata;
+  this is enforced by the OS, not a plugin bug.
+- Playback is display-only. There is no transport control, no seek, no volume.
+- Audio fingerprinting is not part of v1. (Future opt-in would use
+  Chromaprint + AcoustID with the user's own key, non-commercial only.)
+- No telemetry, no crash reporting, no network calls to the internet.
+
+## Windows
+
+- SMTC exposes the "primary" session per app. Two simultaneous tabs in the same
+  browser are not distinguishable; the browser's last focused session wins.
+- Some apps (older Electron builds, portable players) never register with SMTC.
+  Use an HTTP adapter or the browser extension.
+- Audio level comes from Core Audio peak meters; it is sampled, not continuous,
+  so very short sounds may be missed by the selector.
+- Windows 10 versions older than 1809 lack the SMTC API used here.
+
+## Linux
+
+- MPRIS gives no audio level: the selector relies on playback state, so two
+  playing players are resolved by hysteresis rather than audibility.
+- Flatpak/Snap players appear normally, but their artwork may be a
+  sandbox-relative URL that the overlay cannot load.
+- PipeWire and PulseAudio both work; the backend does not touch audio APIs at
+  all.
+
+## macOS (preview)
+
+- Depends on MediaRemote through a helper process, which Apple can break.
+- The AppleScript fallback covers only Spotify and Music.
+- No notarization; the plugin is unsigned.
+
+## Themes
+
+- Themes run in the OBS browser source sandbox: no Node.js, no bundler, no
+  network access to remote assets.
+- The browser source is recreated when its URL changes; state is re-published
+  by the plugin, but a theme cannot persist data across reloads.
