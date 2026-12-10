@@ -35,9 +35,7 @@ if [ ! -x "$host_path" ]; then
   echo "native host not found or not executable: $host_path" >&2
   echo "install the plugin first or set PRN_HOST_PATH" >&2
   exit 1
-  fi
-
-mkdir -p "$root/dist/native-messaging"
+fi
 
 write_chrome_manifest() {
   local id="$1" out="$2"
