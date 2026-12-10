@@ -23,11 +23,14 @@ namespace {
 constexpr int64_t kStaleMs = 6000;
 constexpr int64_t kExtrapolateCapMs = 4000;
 
-int64_t wall_clock_ms()
+// Age of a file relative to the file clock. `file_time_type` has no portable
+// to_sys() on MSVC, and mixing it with system_clock would be wrong anyway: the
+// gap between two file timestamps is the only thing that matters here.
+int64_t file_age_ms(const std::filesystem::file_time_type &time)
 {
   using namespace std::chrono;
-  return duration_cast<milliseconds>(system_clock::now().time_since_epoch())
-      .count();
+  const auto age = std::filesystem::file_time_type::clock::now() - time;
+  return duration_cast<milliseconds>(age).count();
 }
 
 std::string env_string(const char *name)
@@ -131,65 +134,75 @@ class ExtensionService final : public DetectionService {
     if (ec)
       return {};
 
-    if (cached_parsed_ && mtime == cached_mtime_) {
-      if (!cached_valid_ || now_ms - cached_.updated_at_ms > kStaleMs)
+    if (!cached_parsed_ || mtime != cached_mtime_) {
+      std::ifstream file(path, std::ios::binary);
+      if (!file)
         return {};
-      return cached_;
+      std::string text((std::istreambuf_iterator<char>(file)),
+                       std::istreambuf_iterator<char>());
+
+      jsonlite::Value root;
+      if (!jsonlite::parse(text, root) || !root.is_object()) {
+        cached_parsed_ = false;
+        cached_valid_ = false;
+        return {};
+      }
+
+      cached_mtime_ = mtime;
+      cached_parsed_ = true;
+      cached_valid_ = false;
+      cached_ = {};
+
+      const std::string status = root.get_string("status");
+      if (status.empty() || status == "none" || status == "stopped")
+        return {};
+
+      NowPlayingState st;
+      st.kind = SourceKind::Extension;
+      st.title = root.get_string("title");
+      st.artist = root.get_string("artist");
+      st.album = root.get_string("album");
+      st.artwork_uri = lookupable_artwork(root.get_string("artwork"));
+      st.status = status_from_string(status);
+      st.position_ms = static_cast<int64_t>(root.get_number("positionMs"));
+      st.duration_ms = static_cast<int64_t>(root.get_number("durationMs"));
+      st.app_name = root.get_string("appName");
+      st.app_id = root.get_string("appId");
+      st.source_id = "extension:" +
+                     (st.app_id.empty() ? st.app_name : st.app_id);
+      st.confidence = 0.8;
+
+      if (!st.has_media() || st.position_ms < 0)
+        return {};
+
+      cached_ = st;
+      cached_valid_ = true;
     }
 
-    std::ifstream file(path, std::ios::binary);
-    if (!file)
-      return {};
-    std::string text((std::istreambuf_iterator<char>(file)),
-                     std::istreambuf_iterator<char>());
-
-    jsonlite::Value root;
-    if (!jsonlite::parse(text, root) || !root.is_object())
+    if (!cached_valid_)
       return {};
 
-    cached_mtime_ = mtime;
-    cached_parsed_ = true;
-    cached_valid_ = false;
-    cached_ = {};
-
-    const std::string status = root.get_string("status");
-    if (status.empty() || status == "none" || status == "stopped")
+    // Freshness comes from the state file's mtime, measured against the file
+    // clock that produced it. updatedAtMs inside the file is the host process
+    // clock and is deliberately ignored: plugin and host may run in different
+    // clock domains (or on a different machine in a future sync scenario).
+    int64_t age = file_age_ms(cached_mtime_);
+    if (age < 0)
+      age = 0;
+    if (age > kStaleMs)
       return {};
 
-    NowPlayingState st;
-    st.kind = SourceKind::Extension;
-    st.title = root.get_string("title");
-    st.artist = root.get_string("artist");
-    st.album = root.get_string("album");
-    st.artwork_uri = lookupable_artwork(root.get_string("artwork"));
-    st.status = status_from_string(status);
-    st.position_ms = static_cast<int64_t>(root.get_number("positionMs"));
-    st.duration_ms = static_cast<int64_t>(root.get_number("durationMs"));
-    st.app_name = root.get_string("appName");
-    st.app_id = root.get_string("appId");
-    st.source_id = "extension:" + (st.app_id.empty() ? st.app_name : st.app_id);
-    st.updated_at_ms = static_cast<int64_t>(root.get_number("updatedAtMs"));
-    st.confidence = 0.8;
-
-    if (!st.has_media())
-      return {};
-
-    if (st.updated_at_ms <= 0 || now_ms - st.updated_at_ms > kStaleMs)
-      return {};
-    if (st.updated_at_ms > now_ms)
-      st.updated_at_ms = now_ms;
-
+    NowPlayingState st = cached_;
+    st.updated_at_ms = now_ms;
+    // While the state is fresh the host keeps rewriting it, so extrapolating
+    // further than one staleness window would overshoot the real position.
     if (st.status == PlaybackStatus::Playing && st.position_ms >= 0) {
-      const int64_t elapsed = now_ms - st.updated_at_ms;
-      if (elapsed > 0 && elapsed < kExtrapolateCapMs)
-        st.position_ms += elapsed;
+      st.position_ms += std::min(age, kExtrapolateCapMs);
     }
     if (st.duration_ms > 0 && st.position_ms > st.duration_ms)
       st.position_ms = st.duration_ms;
 
     st.valid = true;
-    cached_ = st;
-    cached_valid_ = true;
     return st;
   }
 };

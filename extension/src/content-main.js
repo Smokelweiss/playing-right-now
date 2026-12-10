@@ -79,7 +79,7 @@
     if (payload === lastPayload && now - lastSentAt < HEARTBEAT_MS) return;
     lastPayload = payload;
     lastSentAt = now;
-    window.postMessage({ source: "prn-media", state: state }, window.location.origin);
+    window.postMessage({ source: "prn-media", state: state }, "*");
   }
 
   tick();
