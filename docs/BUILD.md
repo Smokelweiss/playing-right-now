@@ -132,5 +132,21 @@ IDE use; the commands above are the canonical ones.
 ## Packaging
 
 `tools/package.ps1` and `tools/package.sh` build a release archive for the
-current platform. CI does the same and attaches the archives to GitHub
-releases; see [UPDATES.md](UPDATES.md).
+current platform; see [UPDATES.md](UPDATES.md).
+
+## Continuous integration
+
+The GitHub Actions definition lives in `ci/build.yml`, not in
+`.github/workflows/`, because GitHub rejects pushes that create workflow files
+unless the credential has the `workflow` scope. To enable hosted CI, move it
+once:
+
+```bash
+mkdir -p .github/workflows
+git mv ci/build.yml .github/workflows/build.yml
+git commit -m "ci: enable GitHub Actions"
+```
+
+Until that happens the same steps run locally: configure, build, `ctest`, then
+`tools/package.ps1` or `tools/package.sh`. The workflow itself only orchestrates
+those commands.
