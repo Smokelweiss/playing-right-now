@@ -94,8 +94,9 @@ macOS is **preview**: CI compiles it, runtime behaviour is unverified.
 ```
 
 or `ctest --test-dir build --output-on-failure`. Tests cover the selector
-(hysteresis, pause grace, clear), source filters, the JSON reader/escape and the
-JSON contract helpers. They need no OBS installation.
+(hysteresis, pause grace, clear), source filters, the JSON reader/escape, the
+JSON contract helpers and the quoting of locale values. They need no OBS
+installation.
 
 The CLI, native host and tests can be built without libobs (useful in CI or on a
 machine without OBS development files):

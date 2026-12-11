@@ -14,3 +14,8 @@ if(WIN32)
   target_compile_options(prn-tests PRIVATE /utf-8)
 endif()
 add_test(NAME prn-unit COMMAND prn-tests)
+add_test(NAME prn-locale
+  COMMAND ${CMAKE_COMMAND}
+    -DLOCALE_DIR=${PROJECT_SOURCE_DIR}/data/locale
+    -P ${CMAKE_CURRENT_SOURCE_DIR}/check_locale.cmake
+)

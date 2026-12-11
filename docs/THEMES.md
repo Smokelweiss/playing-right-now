@@ -64,8 +64,11 @@ if the overlay must look right at any size.
 
 ## Localization
 
-The plugin UI is translated (`data/locale/en-US.ini`, `ru-RU.ini`). Theme text is
-the theme author's responsibility; `default` is language-neutral.
+The plugin UI is translated (`data/locale/en-US.ini`, `ru-RU.ini`). Values that
+contain spaces must be double-quoted: OBS's locale parser stops at the first
+unquoted whitespace, so `ShowArtwork="Show artwork"` is required. The
+`prn-locale` CTest check enforces this. Theme text is the theme author's
+responsibility; `default` is language-neutral.
 
 ## Bundled themes
 
