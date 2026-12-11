@@ -44,6 +44,11 @@ namespace {
 
 constexpr int32_t kDefaultPollMs = 200;
 constexpr const char *kDefaultTheme = "default";
+// Re-send the current state even when it did not change. The overlay page can
+// finish loading (or be reloaded by OBS) after the first publish, and a paused
+// track keeps the same JSON, so a change-only publisher would leave the
+// overlay permanently empty.
+constexpr int64_t kRepublishMs = 2000;
 
 int64_t steady_ms()
 {
@@ -73,6 +78,7 @@ struct SourceData {
   std::string theme_url;
   OverlayOptions options;
   int32_t poll_interval{kDefaultPollMs};
+  bool browser_showing{false};
 };
 
 const char *source_name(void *) { return obs_module_text("PlayingRightNow"); }
@@ -251,6 +257,10 @@ void worker_loop(SourceData *sd)
 {
   Selector selector;
   bool published = false;
+  bool logged_first = false;
+  bool logged_empty = false;
+  int64_t last_publish_ms = 0;
+  int64_t empty_since_ms = 0;
   std::string artwork_raw;
   std::string artwork_escaped;
 
@@ -288,7 +298,19 @@ void worker_loop(SourceData *sd)
         published = false;
       }
       sd->last_json.clear();
+      last_publish_ms = 0;
+
+      const int64_t now = steady_ms();
+      if (empty_since_ms == 0)
+        empty_since_ms = now;
+      if (!logged_empty && now - empty_since_ms >= 5000) {
+        blog(LOG_INFO, "[playing-right-now] no playable media detected yet (backend: %s)",
+             sd->service ? sd->service->backend_name() : "none");
+        logged_empty = true;
+      }
     } else {
+      empty_since_ms = 0;
+      logged_empty = false;
       if (options.artwork) {
         if (artwork_raw != current->artwork_uri || artwork_escaped.empty()) {
           artwork_raw = current->artwork_uri;
@@ -300,10 +322,18 @@ void worker_loop(SourceData *sd)
       }
       const std::string json = build_state_json(*current, options, artwork_escaped);
       std::lock_guard<std::mutex> lock(sd->mutex);
-      if ((json != sd->last_json || force_publish) && sd->browser) {
+      const int64_t now = steady_ms();
+      const bool heartbeat = last_publish_ms == 0 || now - last_publish_ms >= kRepublishMs;
+      if ((json != sd->last_json || force_publish || heartbeat) && sd->browser) {
         publish(sd, json, false);
         sd->last_json = json;
+        last_publish_ms = now;
         published = true;
+        if (!logged_first) {
+          blog(LOG_INFO, "[playing-right-now] overlay publishes '%s' (%s)", current->title.c_str(),
+               current->app_name.empty() ? current->source_id.c_str() : current->app_name.c_str());
+          logged_first = true;
+        }
       }
     }
 
@@ -317,6 +347,12 @@ void ensure_browser(SourceData *sd)
   if (sd->browser)
     return;
 
+  if (sd->theme_url.empty()) {
+    blog(LOG_WARNING, "[playing-right-now] overlay theme URL is empty; the source will render nothing");
+  } else {
+    blog(LOG_INFO, "[playing-right-now] overlay theme: %s", sd->theme_url.c_str());
+  }
+
   obs_data_t *settings = obs_data_create();
   obs_data_set_string(settings, "url", sd->theme_url.c_str());
   obs_data_set_int(settings, "width", 1920);
@@ -329,8 +365,18 @@ void ensure_browser(SourceData *sd)
   sd->browser = obs_source_create_private("browser_source", "playing_right_now_overlay", settings);
   obs_data_release(settings);
 
-  if (!sd->browser)
+  if (!sd->browser) {
     blog(LOG_WARNING, "[playing-right-now] obs-browser is not available; overlay will be empty");
+    return;
+  }
+
+  // A private browser source is not part of any scene, so OBS never marks it
+  // as showing. obs-browser then tells CEF `WasHidden(true)` and the windowless
+  // renderer stops producing frames, leaving the overlay blank forever. Hold a
+  // showing reference for as long as we own the browser: frames are only
+  // requested from our render callback, so this costs nothing while hidden.
+  obs_source_inc_showing(sd->browser);
+  sd->browser_showing = true;
 }
 
 void *create(obs_data_t *settings, obs_source_t *source)
@@ -354,10 +400,12 @@ void *create(obs_data_t *settings, obs_source_t *source)
   ensure_browser(sd);
 
   if (sd->service) {
-    if (sd->service->start())
+    if (sd->service->start()) {
+      blog(LOG_INFO, "[playing-right-now] detection backend: %s", sd->service->backend_name());
       sd->worker = std::thread(worker_loop, sd);
-    else
+    } else {
       blog(LOG_WARNING, "[playing-right-now] %s backend failed to start", sd->service->backend_name());
+    }
   }
   return sd;
 }
@@ -371,6 +419,10 @@ void destroy(void *data)
   if (sd->service)
     sd->service->stop();
   if (sd->browser) {
+    if (sd->browser_showing) {
+      obs_source_dec_showing(sd->browser);
+      sd->browser_showing = false;
+    }
     obs_source_release(sd->browser);
     sd->browser = nullptr;
   }

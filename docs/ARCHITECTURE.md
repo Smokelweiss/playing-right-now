@@ -36,6 +36,14 @@ proc_handler_call(browser_proc_handler, "javascript_event", &cd);
 obs-browser parses `jsonString` and dispatches it as `detail` of a DOM
 `CustomEvent`. That is why the plugin links only libobs and never Qt.
 
+The overlay browser is a private `browser_source`, so OBS never marks it as
+showing on its own. obs-browser then tells CEF `WasHidden(true)`, which stops
+windowless rendering and leaves the canvas blank. The plugin therefore holds a
+showing reference (`obs_source_inc_showing`) for as long as it owns the browser
+and releases it in `destroy()`. It also republishes the current state every two
+seconds so a page that finishes loading (or reloads) after the first publish
+still receives it.
+
 ## Windows: SMTC + Core Audio
 
 `Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager`
