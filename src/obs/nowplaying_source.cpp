@@ -35,6 +35,7 @@
 #define SETTING_THEME "theme"
 #define SETTING_SIZE "size"
 #define SETTING_CONTENT "content"
+#define SETTING_MUSIC_MAX "music_max_minutes"
 #define SETTING_FADE "fade_ms"
 #define SETTING_SOURCE_FILTER "source_filter"
 #define SETTING_POLL_INTERVAL "poll_interval"
@@ -53,6 +54,7 @@ constexpr int32_t kDefaultFadeMs = 400;
 constexpr const char *kDefaultTheme = "default";
 constexpr const char *kDefaultSize = "medium";
 constexpr const char *kDefaultContent = "music";
+constexpr int32_t kDefaultMusicMaxMinutes = 10;
 // Re-send the current state even when it did not change. The overlay page can
 // finish loading (or be reloaded by OBS) after the first publish, and a paused
 // track keeps the same JSON, so a change-only publisher would leave the
@@ -123,6 +125,7 @@ struct SourceData {
   std::string source_filter;
   std::string theme_url;
   OverlayOptions options;
+  int32_t music_max_minutes{kDefaultMusicMaxMinutes};
   int32_t poll_interval{kDefaultPollMs};
   int32_t width{640};
   int32_t height{180};
@@ -370,12 +373,14 @@ void worker_loop(SourceData *sd)
     std::string filter;
     std::string content;
     int32_t interval;
+    int32_t music_max_minutes;
     {
       std::lock_guard<std::mutex> lock(sd->mutex);
       options = sd->options;
       filter = sd->source_filter;
       content = sd->content;
       interval = sd->poll_interval;
+      music_max_minutes = sd->music_max_minutes;
     }
 
     const auto candidates = sd->service->poll(steady_ms());
@@ -385,7 +390,8 @@ void worker_loop(SourceData *sd)
     for (const auto &c : candidates) {
       if (!c.valid || !source_matches(c, filter))
         continue;
-      if (content == "music" && !looks_like_music(c))
+      if (content == "music" &&
+          !looks_like_music(c, static_cast<int64_t>(music_max_minutes) * 60 * 1000))
         continue;
       accepted.push_back(c);
     }
@@ -500,6 +506,10 @@ void *create(obs_data_t *settings, obs_source_t *source)
   sd->content = obs_data_get_string(settings, SETTING_CONTENT);
   if (sd->content.empty())
     sd->content = kDefaultContent;
+  sd->music_max_minutes =
+      static_cast<int32_t>(obs_data_get_int(settings, SETTING_MUSIC_MAX));
+  if (sd->music_max_minutes <= 0)
+    sd->music_max_minutes = kDefaultMusicMaxMinutes;
   sd->source_filter = obs_data_get_string(settings, SETTING_SOURCE_FILTER);
   sd->poll_interval = static_cast<int32_t>(obs_data_get_int(settings, SETTING_POLL_INTERVAL));
   if (sd->poll_interval <= 0)
@@ -581,6 +591,10 @@ void update(void *data, obs_data_t *settings)
   sd->content = obs_data_get_string(settings, SETTING_CONTENT);
   if (sd->content.empty())
     sd->content = kDefaultContent;
+  sd->music_max_minutes =
+      static_cast<int32_t>(obs_data_get_int(settings, SETTING_MUSIC_MAX));
+  if (sd->music_max_minutes <= 0)
+    sd->music_max_minutes = kDefaultMusicMaxMinutes;
   sd->poll_interval = static_cast<int32_t>(obs_data_get_int(settings, SETTING_POLL_INTERVAL));
   if (sd->poll_interval <= 0)
     sd->poll_interval = kDefaultPollMs;
@@ -601,6 +615,7 @@ void get_defaults(obs_data_t *settings)
   obs_data_set_default_string(settings, SETTING_THEME, kDefaultTheme);
   obs_data_set_default_string(settings, SETTING_SIZE, kDefaultSize);
   obs_data_set_default_string(settings, SETTING_CONTENT, kDefaultContent);
+  obs_data_set_default_int(settings, SETTING_MUSIC_MAX, kDefaultMusicMaxMinutes);
   obs_data_set_default_int(settings, SETTING_FADE, kDefaultFadeMs);
   obs_data_set_default_string(settings, SETTING_SOURCE_FILTER, "");
   obs_data_set_default_int(settings, SETTING_POLL_INTERVAL, kDefaultPollMs);
@@ -641,6 +656,14 @@ obs_properties_t *get_properties(void *data)
       OBS_COMBO_FORMAT_STRING);
   obs_property_list_add_string(content, obs_module_text("ContentMusic"), "music");
   obs_property_list_add_string(content, obs_module_text("ContentAll"), "all");
+
+  obs_property_t *music_max = obs_properties_add_list(
+      props, SETTING_MUSIC_MAX, obs_module_text("MusicMax"), OBS_COMBO_TYPE_LIST,
+      OBS_COMBO_FORMAT_INT);
+  obs_property_list_add_int(music_max, obs_module_text("MusicMax5"), 5);
+  obs_property_list_add_int(music_max, obs_module_text("MusicMax10"), 10);
+  obs_property_list_add_int(music_max, obs_module_text("MusicMax15"), 15);
+  obs_property_list_add_int(music_max, obs_module_text("MusicMax30"), 30);
 
   obs_property_t *apps = obs_properties_add_list(props, SETTING_SOURCE_FILTER,
                                                  obs_module_text("AppFilter"),

@@ -226,6 +226,22 @@ class SmtcService final : public DetectionService {
             }
             st.genre = genres_csv;
 
+            if (const auto type = media.PlaybackType()) {
+              switch (type.Value()) {
+              case winrt::Windows::Media::MediaPlaybackType::Music:
+                st.media_type = "music";
+                break;
+              case winrt::Windows::Media::MediaPlaybackType::Video:
+                st.media_type = "video";
+                break;
+              case winrt::Windows::Media::MediaPlaybackType::Image:
+                st.media_type = "image";
+                break;
+              default:
+                break;
+              }
+            }
+
             if (media.Thumbnail()) {
               const auto stream = media.Thumbnail().OpenReadAsync().get();
               if (stream) {

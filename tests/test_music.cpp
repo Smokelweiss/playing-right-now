@@ -39,6 +39,71 @@ PRN_TEST(music_browser_video_without_album_is_rejected)
   PRN_CHECK(prn::looks_like_music(st));
 }
 
+PRN_TEST(music_mozilla_aumids_are_browsers)
+{
+  // LibreWolf, Firefox Developer Edition, Firefox and private windows report
+  // opaque AUMIDs instead of a readable name. They must not fall through to
+  // the "unknown app means music" branch.
+  const char *const ids[] = {"83C1C0F3FA8524B1", "CA9422711AE1A81C",
+                             "308046B0AF4A39CB",
+                             "83C1C0F3FA8524B1;PrivateBrowsingAUMID"};
+  for (const char *id : ids) {
+    auto video = make(prn::SourceKind::Smtc, id, id);
+    video.duration_ms = 82 * 60 * 1000;
+    PRN_CHECK(!prn::looks_like_music(video));
+
+    auto song = make(prn::SourceKind::Smtc, id, id);
+    song.duration_ms = 4 * 60 * 1000;
+    PRN_CHECK(prn::looks_like_music(song));
+  }
+}
+
+PRN_TEST(music_browser_track_length_separates_songs_from_videos)
+{
+  auto song = make(prn::SourceKind::Smtc, "Chrome", "Chrome");
+  song.duration_ms = 4 * 60 * 1000;
+  PRN_CHECK(prn::looks_like_music(song));
+
+  auto video = make(prn::SourceKind::Smtc, "Chrome", "Chrome");
+  video.duration_ms = 82 * 60 * 1000;
+  PRN_CHECK(!prn::looks_like_music(video));
+
+  // Live streams and tracks of unknown length have no duration; without page
+  // information there is no proof that they are music.
+  auto live = make(prn::SourceKind::Smtc, "Chrome", "Chrome");
+  PRN_CHECK(!prn::looks_like_music(live));
+
+  // The limit is configurable: a 12-minute mix fits the 15-minute setting.
+  auto mix = make(prn::SourceKind::Smtc, "Chrome", "Chrome");
+  mix.duration_ms = 12 * 60 * 1000;
+  PRN_CHECK(!prn::looks_like_music(mix));
+  PRN_CHECK(prn::looks_like_music(mix, 15 * 60 * 1000));
+}
+
+PRN_TEST(music_album_still_marks_web_music)
+{
+  // Web players publish an album, which beats the length heuristic.
+  auto st = make(prn::SourceKind::Smtc, "Firefox", "Firefox");
+  st.duration_ms = 12 * 60 * 1000;
+  st.album = "Some Album";
+  PRN_CHECK(prn::looks_like_music(st));
+}
+
+PRN_TEST(music_player_video_type_is_rejected)
+{
+  // Windows classifies what a desktop player streams; a movie or a still
+  // image is not something the overlay should show as music.
+  auto movie = make(prn::SourceKind::HttpAdapter, "VLC", "vlc");
+  movie.media_type = "video";
+  PRN_CHECK(!prn::looks_like_music(movie));
+
+  movie.media_type = "image";
+  PRN_CHECK(!prn::looks_like_music(movie));
+
+  movie.media_type = "music";
+  PRN_CHECK(prn::looks_like_music(movie));
+}
+
 PRN_TEST(music_extension_host_classifies_pages)
 {
   auto music = make(prn::SourceKind::Extension, "Chrome", "music.youtube.com");

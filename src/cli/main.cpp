@@ -10,6 +10,7 @@
  */
 #include "core/adapters.hpp"
 #include "core/extension_state.hpp"
+#include "core/music_filter.hpp"
 #include "core/nowplaying_state.hpp"
 #include "core/selector.hpp"
 #include "core/version.hpp"
@@ -43,6 +44,9 @@ void print_state(const prn::NowPlayingState &st)
   std::printf("  [%lld/%lld ms]", static_cast<long long>(st.position_ms), static_cast<long long>(st.duration_ms));
   if (!st.artwork_uri.empty())
     std::printf("  [art %dx%d]", st.artwork_width, st.artwork_height);
+  std::printf("  [app \"%s\" host \"%s\" type \"%s\" music %s]", st.app_id.c_str(),
+              st.web_host.c_str(), st.media_type.c_str(),
+              prn::looks_like_music(st) ? "yes" : "no");
   std::printf("\n");
 }
 

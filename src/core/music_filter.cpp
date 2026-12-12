@@ -28,13 +28,23 @@ bool contains(const std::string &text, const char *needle)
 
 // Browsers publish SMTC sessions for every tab that plays audio, including
 // ordinary videos. No other app class needs the heuristic.
+//
+// Mozilla-derived browsers (Firefox, LibreWolf, Waterfox) report an opaque
+// Application User Model ID instead of a readable name, and private windows
+// append ";PrivateBrowsingAUMID". The hashes below are the AUMIDs those
+// builds register with Windows (checked with Get-StartApps).
 bool is_browser(const std::string &app)
 {
   return contains(app, "chrome") || contains(app, "chromium") ||
          contains(app, "msedge") || contains(app, "edge") ||
-         contains(app, "firefox") || contains(app, "opera") ||
+         contains(app, "firefox") || contains(app, "librewolf") ||
+         contains(app, "waterfox") || contains(app, "opera") ||
          contains(app, "brave") || contains(app, "vivaldi") ||
-         contains(app, "safari");
+         contains(app, "yandexbrowser") || contains(app, "safari") ||
+         contains(app, "privatebrowsingaumid") ||
+         contains(app, "83c1c0f3fa8524b1") || // LibreWolf
+         contains(app, "ca9422711ae1a81c") || // Firefox Developer Edition
+         contains(app, "308046b0af4a39cb");   // Firefox
 }
 
 // The extension host stores the page hostname in `web_host` (and in `appId`
@@ -87,12 +97,17 @@ std::string page_category(const NowPlayingState &state)
 
 } // namespace
 
-bool looks_like_music(const NowPlayingState &state)
+bool looks_like_music(const NowPlayingState &state, int64_t browser_max_ms)
 {
   const std::string app =
       lower_ascii(state.app_name + " " + state.app_id + " " + state.source_id);
-  if (!is_browser(app))
-    return true; // Spotify, VLC, foobar2000 and friends are music players.
+  const std::string media_type = lower_ascii(state.media_type);
+
+  if (!is_browser(app)) {
+    // Windows already classifies what a desktop player streams. A player
+    // showing a movie or a still image is not music; everything else is.
+    return media_type != "video" && media_type != "image";
+  }
 
   const std::string host = page_host(state);
   const std::string category = page_category(state);
@@ -110,10 +125,13 @@ bool looks_like_music(const NowPlayingState &state)
     return false;
   }
 
-  // Browser session without a URL: album metadata separates music services
-  // (Spotify Web, YouTube Music) from ordinary YouTube videos, which only
-  // publish a title and a channel name.
-  return !state.album.empty();
+  // Browser session without a page URL (the extension is not installed or the
+  // page publishes no category). Album metadata identifies web music services
+  // (Spotify Web, YouTube Music); otherwise the track length is the only
+  // browser-provided signal that separates a song from an ordinary video.
+  if (!state.album.empty())
+    return true;
+  return state.duration_ms > 0 && state.duration_ms <= browser_max_ms;
 }
 
 } // namespace prn

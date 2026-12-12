@@ -139,8 +139,14 @@ page URL, so browser sessions are the only ambiguous class:
 - Otherwise the category decides: YouTube's page metadata carries `Music`,
   `Education`, `Entertainment`, … in English regardless of the UI language,
   so music on plain `youtube.com` counts and everything else does not.
-- With no category and no known host, a browser session counts only when
-  album metadata is present: music services publish it, ordinary videos do not.
+- With no category and no known host, a browser session counts when album
+  metadata is present or the track is shorter than the configured limit
+  (`music_max_minutes`, default 10 minutes). Windows gives the plugin only the
+  title, channel, album and duration, so length is the one browser-provided
+  signal that separates a song from an ordinary video.
+- Mozilla-derived browsers (Firefox, LibreWolf, Waterfox) register opaque
+  AUMIDs instead of names; they are recognized explicitly, otherwise an
+  "unknown app" would be treated as a music player and let every video through.
 
 The extension and SMTC usually report the same track; the system session wins
 (artwork, audio level) and inherits `web_host`/category, so the exact page
@@ -152,9 +158,9 @@ unit tested.
 ## Overlay options
 
 Source properties: theme (dropdown filled from `data/themes`), widget size,
-content (music/all), app preset, refresh rate, hide animation, show artwork,
-show album, show source app, show status, show progress. There are no free-text
-fields. Options are re-read on `update()` and the next payload is re-published
+content (music/all), browser track length limit, app preset, refresh rate,
+hide animation, show artwork, show album, show source app, show status, show
+progress. There are no free-text fields. Options are re-read on `update()` and the next payload is re-published
 (`republish` flag), so toggling does not require the player to change track.
 
 The private browser is fixed to the widget size (`480×120`, `640×180`,

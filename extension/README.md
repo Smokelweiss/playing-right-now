@@ -109,9 +109,10 @@ full URL path. Artwork `blob:` URLs are dropped because they are unreadable
 outside the browser; `data:`, `http(s):` and `file:` URLs are kept.
 
 The page category comes from the site's own metadata (YouTube publishes
-`Music`, `Education`, … in English regardless of the UI language). It is what
-lets the plugin recognise music played on plain `youtube.com`, where the
-hostname alone looks like a video site.
+`Music`, `Education`, … in English regardless of the UI language). It is the
+most precise signal for music played on plain `youtube.com`, where the
+hostname alone looks like a video site. Without the extension the plugin
+falls back to the album and track length.
 
 ## Troubleshooting
 

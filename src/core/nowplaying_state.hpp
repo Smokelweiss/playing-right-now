@@ -46,6 +46,10 @@ struct NowPlayingState {
   // Genre reported by the platform, or the page category reported by the
   // browser extension (used to tell music from ordinary videos).
   std::string genre;
+  // Media type reported by the platform ("music", "video", "image"), empty
+  // when the platform does not know. Letting the OS classify the session is
+  // the most reliable way to tell a song from a video on plain youtube.com.
+  std::string media_type;
   // Page hostname reported by the browser extension, also carried over onto
   // the matching SMTC session so classification survives deduplication.
   std::string web_host;
