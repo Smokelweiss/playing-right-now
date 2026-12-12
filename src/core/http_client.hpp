@@ -30,6 +30,10 @@ bool parse_http_url(const std::string &url, HttpUrl &out);
 
 struct HttpResult {
   int status{0}; // 0 when the request never reached the server
+  // Win32/WinHTTP error behind an empty answer (0 when not applicable).
+  // 12002 = timeout, 12007 = host not resolved, 12029 = connect failed,
+  // 12175 = TLS failure. Shown in the lookup warning to explain a status 0.
+  int error_code{0};
   std::string body;
 
   bool ok() const { return status >= 200 && status < 300; }

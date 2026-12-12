@@ -98,6 +98,10 @@ class YoutubeMusicLookup {
     return lookup_music(title, artist, cancel) == LookupOutcome::Music;
   }
 
+  // Why the last Unknown answer happened. Empty after a conclusive answer.
+  // Written and read on the polling thread, so no locking is needed.
+  const std::string &last_error() const { return last_error_; }
+
  private:
   struct CacheEntry {
     LookupOutcome outcome{LookupOutcome::Unknown};
@@ -111,6 +115,7 @@ class YoutubeMusicLookup {
   int64_t tick_{0};
   int consecutive_failures_{0};
   int64_t suspended_until_ms_{0};
+  std::string last_error_;
 };
 
 } // namespace prn

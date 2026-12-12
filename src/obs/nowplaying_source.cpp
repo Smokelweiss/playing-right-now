@@ -402,9 +402,11 @@ void worker_loop(SourceData *sd)
                 looked_up_title != c.title) {
               looked_up_title = c.title;
               blog(LOG_WARNING,
-                   "[playing-right-now] YouTube music lookup failed for '%s'; "
-                   "the track stays hidden until the lookup succeeds",
-                   c.title.c_str());
+                   "[playing-right-now] YouTube music lookup failed for '%s' "
+                   "(artist '%s'): %s; the track stays hidden until the lookup "
+                   "succeeds",
+                   c.title.c_str(), c.artist.c_str(),
+                   sd->youtube_lookup.last_error().c_str());
             }
             continue;
           }

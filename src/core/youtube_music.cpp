@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <cctype>
 #include <chrono>
+#include <cstdio>
 #include <cstdlib>
 #include <regex>
 #include <string>
@@ -30,7 +31,11 @@ constexpr const char *kPlayerUrl =
     "AIzaSyAO_FJ2SlqU8Q4STEHLGCilw_Y9_11qcW8";
 // Upper bound for one HTTP request; the WinHTTP adapter splits it into
 // connect/send/receive budgets so one call cannot stall for four times this.
-constexpr int kTimeoutMs = 2000;
+// The lookup runs on a background worker thread, so a generous timeout only
+// delays the overlay, never the render. It was raised from two seconds after
+// lookups kept failing inside OBS (loaded while encoding) although the same
+// requests answered in about 1.5 s from a standalone process.
+constexpr int kTimeoutMs = 8000;
 // A renderer block is roughly 30 KiB in the pretty-printed response. 512 KiB
 // covers the first ~15 results, which is where a niche title normally sits.
 constexpr std::size_t kSearchCap = 512u * 1024u;
@@ -409,6 +414,18 @@ LookupOutcome YoutubeMusicLookup::lookup_music(const std::string &title,
   LookupOutcome outcome = LookupOutcome::Unknown;
   bool conclusive = false;
 
+  // Diagnostics for the "stays hidden" log line. Written on the polling thread
+  // only, like the cache itself.
+  struct SearchAnswer {
+    bool ok{false};
+    int status{0};
+    int error{0};
+    std::size_t count{0};
+  };
+  SearchAnswer first_answer;
+  SearchAnswer title_answer;
+  bool title_search_ran = false;
+
   if (!kLookupSupported) {
     // No TLS client on this platform; the documented behaviour is to hide the
     // ambiguous track instead of retrying forever.
@@ -425,7 +442,7 @@ LookupOutcome YoutubeMusicLookup::lookup_music(const std::string &title,
     // channel name), so a title-only search is the fallback when the
     // artist-qualified one yields no match. The fallback only runs after a
     // successful request, never when the network itself failed.
-    auto search = [&](const std::string &query, bool &ok) {
+    auto search = [&](const std::string &query, SearchAnswer &answer_out) {
       std::string search_body =
           R"({"context":{"client":{"clientName":"WEB","clientVersion":"2.20241201.00.00","hl":"en","gl":"US"}},"query":")";
       search_body += jsonlite::escape(query);
@@ -433,20 +450,25 @@ LookupOutcome YoutubeMusicLookup::lookup_music(const std::string &title,
 
       const HttpResult answer =
           http_post_json(kSearchUrl, search_body, kTimeoutMs, kSearchCap, cancel);
-      ok = answer.ok();
-      return ok ? parse_search_results(answer.body) : std::vector<YoutubeCandidate>{};
+      answer_out.status = answer.status;
+      answer_out.error = answer.error_code;
+      answer_out.ok = answer.ok();
+      if (!answer_out.ok)
+        return std::vector<YoutubeCandidate>{};
+      auto found = parse_search_results(answer.body);
+      answer_out.count = found.size();
+      return found;
     };
 
     const std::string query = artist.empty() ? title : artist + " " + title;
-    bool search_ok = false;
-    std::vector<YoutubeCandidate> items = search(query, search_ok);
+    std::vector<YoutubeCandidate> items = search(query, first_answer);
     if (cancel && cancel->load())
       return LookupOutcome::Unknown;
 
     const YoutubeCandidate *match = best_search_match(items, title, artist);
-    if (!match && search_ok && !artist.empty()) {
-      match = nullptr;
-      items = search(title, search_ok);
+    if (!match && first_answer.ok && !artist.empty()) {
+      items = search(title, title_answer);
+      title_search_ran = true;
       if (cancel && cancel->load())
         return LookupOutcome::Unknown;
       match = best_search_match(items, title, artist);
@@ -494,6 +516,18 @@ LookupOutcome YoutubeMusicLookup::lookup_music(const std::string &title,
         }
       }
     }
+  }
+
+  last_error_.clear();
+  if (outcome == LookupOutcome::Unknown) {
+    char detail[320];
+    std::snprintf(detail, sizeof(detail),
+                  "artist search: HTTP %d (error %d), %zu candidate(s); "
+                  "title-only search: %s HTTP %d (error %d), %zu candidate(s)",
+                  first_answer.status, first_answer.error, first_answer.count,
+                  title_search_ran ? "" : "not run,", title_answer.status,
+                  title_answer.error, title_answer.count);
+    last_error_ = detail;
   }
 
   if (cache_.size() >= kMaxCache) {

@@ -61,11 +61,14 @@ HttpResult send_request(const std::string &method, const std::string &url,
     timeout_ms = 400;
 
   // WinHTTP applies each timeout independently, so four equal values would
-  // allow a single request to take four times longer than intended. Give DNS
-  // and the handshake less time than the body transfer.
-  constexpr int kConnectMs = 800;
-  constexpr int kSendMs = 1200;
-  constexpr int kReceiveMs = 1200;
+  // allow a single request to take four times longer than intended. The lookup
+  // runs on the OBS worker thread, and on a machine that is encoding video at
+  // the same time a connection setup regularly needs more than one second;
+  // these values were raised after lookups failed inside OBS while the same
+  // requests succeeded from a standalone process.
+  constexpr int kConnectMs = 2000;
+  constexpr int kSendMs = 2500;
+  constexpr int kReceiveMs = 3000;
 
   Handle session;
   // Localhost player adapters must never go through a system proxy. The
@@ -74,8 +77,10 @@ HttpResult send_request(const std::string &method, const std::string &url,
                                           : WINHTTP_ACCESS_TYPE_NO_PROXY;
   session.value = WinHttpOpen(L"PlayingRightNow/1.0", access_type,
                               WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
-  if (!session.value)
+  if (!session.value) {
+    result.error_code = static_cast<int>(GetLastError());
     return result;
+  }
   WinHttpSetTimeouts(session.value, kConnectMs,
                      std::min(timeout_ms, kConnectMs),
                      std::min(timeout_ms, kSendMs),
@@ -87,8 +92,10 @@ HttpResult send_request(const std::string &method, const std::string &url,
   Handle connection;
   connection.value = WinHttpConnect(session.value, widen(parsed.host).c_str(),
                                     parsed.port, 0);
-  if (!connection.value)
+  if (!connection.value) {
+    result.error_code = static_cast<int>(GetLastError());
     return result;
+  }
 
   if (cancel && cancel->load())
     return result;
@@ -99,8 +106,10 @@ HttpResult send_request(const std::string &method, const std::string &url,
                                      widen(parsed.path).c_str(), nullptr,
                                      WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
                                      flags);
-  if (!request.value)
+  if (!request.value) {
+    result.error_code = static_cast<int>(GetLastError());
     return result;
+  }
 
   if (!parsed.user.empty() || !parsed.password.empty()) {
     WinHttpSetCredentials(request.value, WINHTTP_AUTH_TARGET_SERVER,
@@ -125,21 +134,27 @@ HttpResult send_request(const std::string &method, const std::string &url,
           request.value, WINHTTP_NO_ADDITIONAL_HEADERS, 0,
           body.empty() ? WINHTTP_NO_REQUEST_DATA
                        : const_cast<char *>(body.data()),
-          body_size, body_size, 0))
+          body_size, body_size, 0)) {
+    result.error_code = static_cast<int>(GetLastError());
     return result;
+  }
 
   if (cancel && cancel->load())
     return result;
-  if (!WinHttpReceiveResponse(request.value, nullptr))
+  if (!WinHttpReceiveResponse(request.value, nullptr)) {
+    result.error_code = static_cast<int>(GetLastError());
     return result;
+  }
 
   DWORD status = 0;
   DWORD status_size = sizeof(status);
   if (!WinHttpQueryHeaders(request.value,
                            WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
                            WINHTTP_HEADER_NAME_BY_INDEX, &status, &status_size,
-                           WINHTTP_NO_HEADER_INDEX))
+                           WINHTTP_NO_HEADER_INDEX)) {
+    result.error_code = static_cast<int>(GetLastError());
     return result;
+  }
   result.status = static_cast<int>(status);
 
   // A hostile or buggy server must not be able to exhaust memory. A caller
@@ -152,8 +167,11 @@ HttpResult send_request(const std::string &method, const std::string &url,
     if (cancel && cancel->load())
       break;
     DWORD available = 0;
-    if (!WinHttpQueryDataAvailable(request.value, &available))
+    if (!WinHttpQueryDataAvailable(request.value, &available)) {
+      if (result.body.empty())
+        result.error_code = static_cast<int>(GetLastError());
       break;
+    }
     if (available == 0)
       break;
     const std::size_t want =
@@ -162,8 +180,11 @@ HttpResult send_request(const std::string &method, const std::string &url,
     std::string chunk(want, '\0');
     DWORD read = 0;
     if (!WinHttpReadData(request.value, chunk.data(),
-                         static_cast<DWORD>(want), &read))
+                         static_cast<DWORD>(want), &read)) {
+      if (result.body.empty())
+        result.error_code = static_cast<int>(GetLastError());
       break;
+    }
     if (read == 0)
       break;
     chunk.resize(read);
