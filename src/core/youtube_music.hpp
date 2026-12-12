@@ -4,11 +4,11 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  *
  * YouTube music lookup. Windows gives a browser session only the title,
- * channel, album and duration; Firefox/LibreWolf do not pass the page category
- * (or even the URL) to SMTC. YouTube itself classifies every video it hosts:
- * the YouTube Music player response carries `musicVideoType`
+ * channel and album; Firefox/LibreWolf do not pass the page category (or even
+ * the URL) to SMTC. YouTube itself classifies every video it hosts: the
+ * YouTube Music player response carries `musicVideoType`
  * (MUSIC_VIDEO_TYPE_ATV / OMV / UGC). The lookup searches youtube.com by the
- * playing title, verifies the result by duration, and reads that field.
+ * playing title and artist, then reads that field.
  *
  * Only the track title/artist leave the machine; no cookies, accounts or
  * browsing history are involved. Definitive answers are cached per track;
@@ -32,7 +32,6 @@ struct YoutubeCandidate {
   std::string video_id;
   std::string title;
   std::string channel;
-  int64_t length_ms{0};
 };
 
 enum class LookupOutcome {
@@ -47,20 +46,20 @@ enum class LookupOutcome {
 std::string normalize_title(const std::string &text);
 
 // Parses "4:13" or "1:22:05" into milliseconds; 0 when the text has none.
-int64_t clock_to_ms(const std::string &text);
+// Used only by tests and diagnostics that still show a clip length.
 
 // Extracts regular video results from a (possibly truncated) search answer.
-// Shorts and other renderers are skipped; a candidate without a duration is
-// ignored because it cannot be told apart from a different video.
+// Shorts and other renderers are skipped; a candidate without a video id is
+// ignored.
 std::vector<YoutubeCandidate> parse_search_results(const std::string &json);
 
-// Picks the candidate whose title matches the playing title and whose duration
-// is within a few seconds of the SMTC duration. Returns nullptr when nothing
-// matches; the channel is used as a tie-breaker, not as a requirement.
+// Picks the candidate whose title matches the playing title. Returns nullptr
+// when nothing matches; the channel is used as a tie-breaker, not as a
+// requirement. Track duration is deliberately not compared: SMTC and YouTube
+// often disagree on it and a length mismatch must not hide a song.
 const YoutubeCandidate *best_search_match(const std::vector<YoutubeCandidate> &items,
                                           const std::string &title,
-                                          const std::string &artist,
-                                          int64_t duration_ms);
+                                          const std::string &artist);
 
 // True for YouTube's music types; podcasts and unknown types are not music.
 bool music_video_type_is_music(const std::string &type);
@@ -68,7 +67,6 @@ bool music_video_type_is_music(const std::string &type);
 struct YoutubeVideoDetails {
   std::string video_id;
   std::string music_video_type; // empty when YouTube published none
-  int64_t length_ms{0};
 };
 
 // Copies the `videoDetails` object out of a player response. The response may
@@ -76,7 +74,7 @@ struct YoutubeVideoDetails {
 // parsed instead of the whole document.
 bool extract_video_details(const std::string &json, std::string &object_json);
 
-// Reads videoId, musicVideoType and lengthSeconds from the extracted object.
+// Reads videoId and musicVideoType from the extracted object.
 bool parse_video_details(const std::string &object_json, YoutubeVideoDetails &out);
 
 class YoutubeMusicLookup {
@@ -84,14 +82,12 @@ class YoutubeMusicLookup {
   // Blocking; call from the polling thread only. `cancel` (optional) lets the
   // caller abandon a lookup when the OBS source is shutting down.
   LookupOutcome lookup_music(const std::string &title, const std::string &artist,
-                             int64_t duration_ms,
                              const std::atomic<bool> *cancel = nullptr);
 
   bool is_music(const std::string &title, const std::string &artist,
-                int64_t duration_ms,
                 const std::atomic<bool> *cancel = nullptr)
   {
-    return lookup_music(title, artist, duration_ms, cancel) == LookupOutcome::Music;
+    return lookup_music(title, artist, cancel) == LookupOutcome::Music;
   }
 
  private:

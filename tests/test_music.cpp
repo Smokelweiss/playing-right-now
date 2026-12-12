@@ -141,19 +141,17 @@ PRN_TEST(music_category_survives_smtc_merge)
   PRN_CHECK(prn::classify_music(video) == prn::MusicVerdict::NotMusic);
 }
 
-PRN_TEST(youtube_title_normalization_and_duration)
+PRN_TEST(youtube_title_normalization)
 {
   PRN_CHECK(prn::normalize_title("  Hallow  Ghost — Dragon Fighter! ") ==
             "hallow ghost dragon fighter");
-  PRN_CHECK(prn::clock_to_ms("4:12") == 252000);
-  PRN_CHECK(prn::clock_to_ms("1:02:03") == 3723000);
-  PRN_CHECK(prn::clock_to_ms("no duration") == 0);
 }
 
-PRN_TEST(youtube_search_results_match_by_title_and_length)
+PRN_TEST(youtube_search_results_match_by_title)
 {
   // A trimmed search answer in the shape YouTube returns (spaces after colons,
-  // a Short before the regular videos and a trailing unrelated result).
+  // a Short before the regular videos and a trailing unrelated result). The
+  // lengthText blocks are present but must not influence the match.
   const std::string json = R"({"contents":{"reelPlayerOverlayRenderer":{"videoId":"short1"}},"videoRenderer": {"videoId": "abc123", "thumbnail": {"thumbnails": []}, "title": {"runs": [{"text": "Hallow Ghost - Dragon Fighter", "navigationEndpoint": {"clickTrackingParams": "x"}}]}, "longBylineText": {"runs": [{"text": "Psychedelyck Wyzard", "navigationEndpoint": {}}]}, "lengthText": {"accessibility": {"accessibilityData": {"label": "4 minutes 12 seconds"}}, "simpleText": "4:12"}, "videoId": "abc123"}, "videoRenderer": {"videoId": "other9", "title": {"runs": [{"text": "Completely different"}]}, "longBylineText": {"runs": [{"text": "Someone"}]}, "lengthText": {"simpleText": "4:13"}}})";
 
   const auto items = prn::parse_search_results(json);
@@ -161,16 +159,20 @@ PRN_TEST(youtube_search_results_match_by_title_and_length)
   PRN_CHECK(items[0].video_id == "abc123");
   PRN_CHECK(items[0].title == "Hallow Ghost - Dragon Fighter");
   PRN_CHECK(items[0].channel == "Psychedelyck Wyzard");
-  PRN_CHECK(items[0].length_ms == 252000);
   PRN_CHECK(items[1].video_id == "other9");
 
-  const auto *match =
-      prn::best_search_match(items, "Hallow Ghost - Dragon Fighter", "", 252621);
+  const auto *match = prn::best_search_match(
+      items, "Hallow Ghost - Dragon Fighter", "");
   PRN_CHECK(match != nullptr && match->video_id == "abc123");
 
-  // A different length means a different upload; nothing is guessed.
-  PRN_CHECK(prn::best_search_match(items, "Hallow Ghost - Dragon Fighter", "",
-                                   600000) == nullptr);
+  // The same track with the usual YouTube suffix still matches.
+  match = prn::best_search_match(
+      items, "Hallow Ghost - Dragon Fighter (Official Video)", "");
+  PRN_CHECK(match != nullptr && match->video_id == "abc123");
+
+  // Nothing similar in the results means the lookup cannot decide.
+  PRN_CHECK(prn::best_search_match(items, "Some long unrelated title", "") ==
+            nullptr);
 }
 
 PRN_TEST(youtube_music_video_types)
@@ -196,7 +198,6 @@ PRN_TEST(youtube_video_details_survive_a_truncated_player_response)
   PRN_CHECK(prn::parse_video_details(object_json, details));
   PRN_CHECK(details.video_id == "abc123");
   PRN_CHECK(details.music_video_type == "MUSIC_VIDEO_TYPE_OMV");
-  PRN_CHECK(details.length_ms == 213000);
 
   // A response without details, or one cut inside the object, is inconclusive.
   PRN_CHECK(!prn::extract_video_details(R"({"playabilityStatus":{}})", object_json));

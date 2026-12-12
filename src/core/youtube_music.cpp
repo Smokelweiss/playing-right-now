@@ -218,36 +218,6 @@ std::string normalize_title(const std::string &text)
   return out;
 }
 
-int64_t clock_to_ms(const std::string &text)
-{
-  int64_t parts[3]{};
-  int count = 0;
-  int64_t current = 0;
-  bool digits = false;
-  for (const char c : text) {
-    if (c >= '0' && c <= '9') {
-      current = current * 10 + (c - '0');
-      digits = true;
-      continue;
-    }
-    if (c == ':' && digits && count < 2) {
-      parts[count++] = current;
-      current = 0;
-      digits = false;
-      continue;
-    }
-    if (digits)
-      break;
-  }
-  if (!digits)
-    return 0;
-  parts[count++] = current;
-  if (count == 1)
-    return parts[0] * 1000;
-  if (count == 2)
-    return (parts[0] * 60 + parts[1]) * 1000;
-  return (parts[0] * 3600 + parts[1] * 60 + parts[2]) * 1000;
-}
 
 std::vector<YoutubeCandidate> parse_search_results(const std::string &json)
 {
@@ -256,8 +226,6 @@ std::vector<YoutubeCandidate> parse_search_results(const std::string &json)
       R"re("title"\s*:\s*\{\s*"runs"\s*:\s*\[\s*\{\s*"text"\s*:\s*"((?:[^"\\]|\\.)*)")re");
   static const std::regex kChannel(
       R"re("(?:longBylineText|ownerText|shortBylineText)"\s*:\s*\{\s*"runs"\s*:\s*\[\s*\{\s*"text"\s*:\s*"((?:[^"\\]|\\.)*)")re");
-  static const std::regex kLength(
-      R"re("lengthText"\s*:\s*\{[\s\S]{0,600}?"simpleText"\s*:\s*"((?:[^"\\]|\\.)*)")re");
 
   std::vector<YoutubeCandidate> out;
   const std::string marker = "\"videoRenderer\":";
@@ -284,7 +252,6 @@ std::vector<YoutubeCandidate> parse_search_results(const std::string &json)
     item.video_id = first_capture(block, kVideoId);
     item.title = json_unescape(first_capture(block, kTitle));
     item.channel = json_unescape(first_capture(block, kChannel));
-    item.length_ms = clock_to_ms(first_capture(block, kLength));
     if (!item.video_id.empty())
       out.push_back(std::move(item));
   }
@@ -293,8 +260,7 @@ std::vector<YoutubeCandidate> parse_search_results(const std::string &json)
 
 const YoutubeCandidate *best_search_match(const std::vector<YoutubeCandidate> &items,
                                           const std::string &title,
-                                          const std::string &artist,
-                                          int64_t duration_ms)
+                                          const std::string &artist)
 {
   const std::string playing = normalize_title(title);
   const std::string performer = normalize_title(artist);
@@ -302,36 +268,34 @@ const YoutubeCandidate *best_search_match(const std::vector<YoutubeCandidate> &i
   int best_score = -1;
 
   for (const auto &item : items) {
-    if (item.video_id.empty() || item.length_ms <= 0)
+    if (item.video_id.empty())
       continue;
-    if (duration_ms > 0) {
-      const int64_t delta = item.length_ms > duration_ms
-                                ? item.length_ms - duration_ms
-                                : duration_ms - item.length_ms;
-      // Search durations are rounded to whole seconds; a wrong video of the
-      // same title is practically never this close.
-      if (delta > 7000)
-        continue;
-    }
 
     const std::string candidate = normalize_title(item.title);
     if (candidate.empty() || playing.empty())
       continue;
-    const bool title_ok =
-        candidate == playing ||
-        playing.find(candidate) != std::string::npos ||
-        candidate.find(playing) != std::string::npos;
-    if (!title_ok)
-      continue;
 
+    // An exact title is the strongest signal. A contained title is accepted
+    // only when it is a substantial part of the playing title (e.g. "Song
+    // (Official Video)" contains "Song"), never a one-word fragment that
+    // happens to occur inside a long unrelated title.
     int score = 0;
-    if (candidate == playing)
+    if (candidate == playing) {
+      score += 5;
+    } else if (candidate.find(playing) != std::string::npos) {
+      score += 3;
+    } else if (playing.find(candidate) != std::string::npos &&
+               candidate.size() * 2 >= playing.size()) {
       score += 2;
+    } else {
+      continue;
+    }
+
     if (!performer.empty() && !item.channel.empty()) {
       const std::string channel = normalize_title(item.channel);
       if (channel == performer || channel.find(performer) != std::string::npos ||
           performer.find(channel) != std::string::npos)
-        score += 3;
+        score += 4;
     }
     if (score > best_score) {
       best = &item;
@@ -399,14 +363,6 @@ bool parse_video_details(const std::string &object_json, YoutubeVideoDetails &ou
 
   out.video_id = root.get_string("videoId");
   out.music_video_type = root.get_string("musicVideoType");
-
-  // YouTube sends lengthSeconds as a string in the web/remix responses.
-  const jsonlite::Value *length = root.get("lengthSeconds");
-  if (length && length->type == jsonlite::Value::Type::String) {
-    out.length_ms = std::atoll(length->string.c_str()) * 1000;
-  } else if (length && length->type == jsonlite::Value::Type::Number) {
-    out.length_ms = static_cast<int64_t>(length->number * 1000.0);
-  }
   return true;
 }
 
@@ -431,15 +387,13 @@ int64_t YoutubeMusicLookup::next_retry_ms(int64_t now, bool conclusive)
 
 LookupOutcome YoutubeMusicLookup::lookup_music(const std::string &title,
                                                const std::string &artist,
-                                               int64_t duration_ms,
                                                const std::atomic<bool> *cancel)
 {
   const std::string normalized_title = normalize_title(title);
-  if (normalized_title.empty() || duration_ms <= 0)
+  if (normalized_title.empty())
     return LookupOutcome::NotMusic;
 
-  const std::string key = normalized_title + '\x1f' + normalize_title(artist) +
-                          '\x1f' + std::to_string(duration_ms / 1000);
+  const std::string key = normalized_title + '\x1f' + normalize_title(artist);
   const int64_t now = now_ms();
   ++tick_;
 
@@ -476,8 +430,7 @@ LookupOutcome YoutubeMusicLookup::lookup_music(const std::string &title,
 
     if (search.ok()) {
       const auto items = parse_search_results(search.body);
-      const YoutubeCandidate *match =
-          best_search_match(items, title, artist, duration_ms);
+      const YoutubeCandidate *match = best_search_match(items, title, artist);
       if (match) {
         if (cancel && cancel->load())
           return LookupOutcome::Unknown;
@@ -497,13 +450,7 @@ LookupOutcome YoutubeMusicLookup::lookup_music(const std::string &title,
           YoutubeVideoDetails details;
           if (extract_video_details(player.body, details_json) &&
               parse_video_details(details_json, details)) {
-            const bool length_ok =
-                details.length_ms <= 0 ||
-                (details.length_ms > duration_ms
-                     ? details.length_ms - duration_ms
-                     : duration_ms - details.length_ms) <= 7000;
-            if ((details.video_id.empty() || details.video_id == match->video_id) &&
-                length_ok) {
+            if ((details.video_id.empty() || details.video_id == match->video_id)) {
               if (music_video_type_is_music(details.music_video_type)) {
                 outcome = LookupOutcome::Music;
                 conclusive = true;

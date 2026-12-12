@@ -49,7 +49,7 @@ void print_state(const prn::NowPlayingState &st, prn::YoutubeMusicLookup &lookup
   const char *lookup_note = "";
   if (verdict == prn::MusicVerdict::NeedsLookup) {
     const prn::LookupOutcome outcome =
-        lookup.lookup_music(st.title, st.artist, st.duration_ms);
+        lookup.lookup_music(st.title, st.artist);
     if (outcome == prn::LookupOutcome::Music)
       verdict = prn::MusicVerdict::Music;
     else {

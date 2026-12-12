@@ -396,7 +396,7 @@ void worker_loop(SourceData *sd)
           continue;
         if (verdict == MusicVerdict::NeedsLookup) {
           const LookupOutcome outcome = sd->youtube_lookup.lookup_music(
-              c.title, c.artist, c.duration_ms, &sd->stop);
+              c.title, c.artist, &sd->stop);
           if (outcome != LookupOutcome::Music) {
             if (outcome == LookupOutcome::Unknown &&
                 looked_up_title != c.title) {

@@ -142,12 +142,13 @@ page URL, so browser sessions are the only ambiguous class:
   so music on plain `youtube.com` counts and everything else does not.
 - Without a category (or without any page URL at all, the usual
   Firefox/LibreWolf case), a plain `youtube.com` session is looked up on
-  YouTube: the plugin searches youtube.com by the playing title, verifies the
-  result by duration, then reads the YouTube Music player response
-  (`musicVideoType`: `ATV`, `OMV` and `UGC` are music, podcast episodes are
-  not). Album metadata marks web music services directly. A failed or
-  inconclusive lookup hides the track rather than guessing; results are cached
-  per track. Unknown non-YouTube hosts without a category are not music.
+  YouTube: the plugin searches youtube.com by the playing title and artist
+  (track length is not compared; SMTC and YouTube disagree on it too often),
+  then reads the YouTube Music player response (`musicVideoType`: `ATV`, `OMV`
+  and `UGC` are music, podcast episodes are not). Album metadata marks web
+  music services directly. A failed or inconclusive lookup hides the track
+  rather than guessing; results are cached per track. Unknown non-YouTube
+  hosts without a category are not music.
 - The lookup is the only outbound network request in the music filter. It
   sends the track title/artist to YouTube and no cookies, account data or
   browsing history. Extension sessions that report the page host/category are
