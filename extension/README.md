@@ -102,11 +102,16 @@ the browser disconnects, so closing the browser clears the overlay.
 
 ## Privacy
 
-The host stores only: title, artist, album, artwork URL, playback status,
-position, duration, browser name and the page's hostname (used as the app id).
-It never stores page content, cookies, history or the full URL path.
-Artwork `blob:` URLs are dropped because they are unreadable outside the
-browser; `data:`, `http(s):` and `file:` URLs are kept.
+The host stores only: title, artist, album, page category, artwork URL,
+playback status, position, duration, browser name and the page's hostname
+(used as the app id). It never stores page content, cookies, history or the
+full URL path. Artwork `blob:` URLs are dropped because they are unreadable
+outside the browser; `data:`, `http(s):` and `file:` URLs are kept.
+
+The page category comes from the site's own metadata (YouTube publishes
+`Music`, `Education`, … in English regardless of the UI language). It is what
+lets the plugin recognise music played on plain `youtube.com`, where the
+hostname alone looks like a video site.
 
 ## Troubleshooting
 

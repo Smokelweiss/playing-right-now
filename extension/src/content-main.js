@@ -46,6 +46,26 @@
     return fallback;
   }
 
+  // YouTube publishes the video category in the page metadata in English
+  // ("Music", "Education", …) even when the UI is localized. That is how a
+  // song played on plain youtube.com can be told apart from a regular video;
+  // music.youtube.com does not need it but reports it too.
+  function pageCategory() {
+    var meta = document.querySelector('meta[itemprop="genre"]');
+    if (meta && meta.content)
+      return String(meta.content);
+    try {
+      var response = window.ytInitialPlayerResponse;
+      var micro = response && response.microformat &&
+                  response.microformat.playerMicroformatRenderer;
+      if (micro && micro.category)
+        return String(micro.category);
+    } catch (e) {
+      // Not a YouTube page, or the player response is not ready yet.
+    }
+    return "";
+  }
+
   function readState() {
     var session = navigator.mediaSession;
     var metadata = session && session.metadata;
@@ -63,6 +83,7 @@
       title: String(metadata.title || ""),
       artist: String(metadata.artist || ""),
       album: String(metadata.album || ""),
+      category: pageCategory(),
       artwork: biggestArtwork(metadata.artwork),
       status: status,
       positionMs: el && isFinite(el.currentTime) ? Math.round(el.currentTime * 1000) : 0,

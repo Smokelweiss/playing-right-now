@@ -88,6 +88,7 @@
         title: st.title,
         artist: st.artist,
         album: st.album,
+        category: st.category,
         artwork: st.artwork,
         status: st.status,
         positionMs: st.positionMs,

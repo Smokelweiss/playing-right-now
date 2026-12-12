@@ -43,7 +43,12 @@ struct NowPlayingState {
   std::string artist;
   std::string album;
   std::string album_artist;
+  // Genre reported by the platform, or the page category reported by the
+  // browser extension (used to tell music from ordinary videos).
   std::string genre;
+  // Page hostname reported by the browser extension, also carried over onto
+  // the matching SMTC session so classification survives deduplication.
+  std::string web_host;
   int32_t track_number{0};
   int32_t track_count{0};
 

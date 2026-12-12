@@ -6,7 +6,8 @@
  * Decides whether a detected session is music. SMTC sessions from browsers
  * carry no page URL, so the only portable signal is the album metadata: music
  * services publish it, ordinary YouTube videos do not. Extension sessions do
- * carry the page host (the host process stores it in `appId`), which is exact.
+ * carry the page host and, for YouTube, the page category (`Music`,
+ * `Education`, …); both are exact enough to override the album heuristic.
  */
 #pragma once
 

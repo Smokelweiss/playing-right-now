@@ -113,6 +113,12 @@ std::string build_state(const prn::jsonlite::Value &message)
   if (duration < 0)
     duration = 0;
 
+  // The page category is a short label ("Music", "Education", …); cap it so a
+  // broken page cannot bloat the shared state file.
+  std::string category = state->get_string("category");
+  if (category.size() > 64)
+    category.resize(64);
+
   std::string out = "{\"v\":1,\"status\":\"";
   out += prn::jsonlite::escape(status);
   out += "\",\"title\":\"";
@@ -121,6 +127,8 @@ std::string build_state(const prn::jsonlite::Value &message)
   out += prn::jsonlite::escape(artist);
   out += "\",\"album\":\"";
   out += prn::jsonlite::escape(state->get_string("album"));
+  out += "\",\"category\":\"";
+  out += prn::jsonlite::escape(category);
   out += "\",\"artwork\":\"";
   out += prn::jsonlite::escape(state->get_string("artwork"));
   out += "\",\"appName\":\"";

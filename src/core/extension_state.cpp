@@ -98,12 +98,20 @@ class ExtensionService final : public DetectionService {
 
     if (auto st = read_state(now_ms); st.valid) {
       // The OS usually sees the same browser session; the system session has
-      // artwork and audio level, so it wins.
-      const bool duplicate = std::any_of(
+      // artwork and audio level, so it wins. Page-only signals (host and
+      // category) are carried over onto it instead of being dropped, otherwise
+      // music detection would lose the exact URL as soon as both agree.
+      auto same = std::find_if(
           states.begin(), states.end(),
           [&](const NowPlayingState &other) { return same_track(other, st); });
-      if (!duplicate)
+      if (same == states.end()) {
         states.push_back(std::move(st));
+      } else {
+        if (same->web_host.empty())
+          same->web_host = std::move(st.web_host);
+        if (same->genre.empty())
+          same->genre = std::move(st.genre);
+      }
     }
     return states;
   }
@@ -168,6 +176,11 @@ class ExtensionService final : public DetectionService {
       st.duration_ms = static_cast<int64_t>(root.get_number("durationMs"));
       st.app_name = root.get_string("appName");
       st.app_id = root.get_string("appId");
+      st.web_host = st.app_id;
+      // The content script reports the page category (e.g. "Music") when the
+      // site publishes one; it is stored in `genre` so the music filter can
+      // use it without another state field.
+      st.genre = root.get_string("category");
       st.source_id = "extension:" +
                      (st.app_id.empty() ? st.app_name : st.app_id);
       st.confidence = 0.8;

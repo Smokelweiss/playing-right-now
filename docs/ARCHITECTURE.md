@@ -133,11 +133,18 @@ Implementation: `src/core/filter.cpp`, unit tested.
 page URL, so browser sessions are the only ambiguous class:
 
 - Non-browser apps (Spotify, VLC, foobar2000, …) always count.
-- An extension session carries the page hostname (`appId`); music services
-  (`music.youtube.com`, `open.spotify.com`, SoundCloud, …) count, video sites
-  (YouTube, Twitch, …) and unknown pages do not.
-- A browser session without a hostname counts only when album metadata is
-  present: music services publish it, ordinary videos do not.
+- An extension session carries the page hostname (`web_host`) and, when the
+  site publishes one, the page category. Music services
+  (`music.youtube.com`, `open.spotify.com`, SoundCloud, …) count.
+- Otherwise the category decides: YouTube's page metadata carries `Music`,
+  `Education`, `Entertainment`, … in English regardless of the UI language,
+  so music on plain `youtube.com` counts and everything else does not.
+- With no category and no known host, a browser session counts only when
+  album metadata is present: music services publish it, ordinary videos do not.
+
+The extension and SMTC usually report the same track; the system session wins
+(artwork, audio level) and inherits `web_host`/category, so the exact page
+signal is not lost during deduplication.
 
 `content=all` disables the filter. Implementation: `src/core/music_filter.cpp`,
 unit tested.

@@ -61,3 +61,38 @@ PRN_TEST(music_extension_beats_album_heuristic)
   video.album = "Not Music";
   PRN_CHECK(!prn::looks_like_music(video));
 }
+
+PRN_TEST(music_youtube_category_decides)
+{
+  // Music watched on plain youtube.com: the page category is the only signal.
+  auto song = make(prn::SourceKind::Extension, "Chrome", "www.youtube.com");
+  song.genre = "Music";
+  PRN_CHECK(prn::looks_like_music(song));
+
+  auto lower = make(prn::SourceKind::Extension, "Chrome", "youtube.com");
+  lower.genre = " music ";
+  PRN_CHECK(prn::looks_like_music(lower));
+
+  auto tutorial = make(prn::SourceKind::Extension, "Chrome", "youtube.com");
+  tutorial.genre = "Education";
+  PRN_CHECK(!prn::looks_like_music(tutorial));
+
+  // An album no longer turns an ordinary YouTube video into music.
+  tutorial.album = "Some Album";
+  PRN_CHECK(!prn::looks_like_music(tutorial));
+}
+
+PRN_TEST(music_category_survives_smtc_merge)
+{
+  // The extension host and the SMTC session usually report the same track; the
+  // system session wins but inherits the page host and category.
+  auto song = make(prn::SourceKind::Smtc, "Chrome", "Chrome");
+  song.web_host = "www.youtube.com";
+  song.genre = "Music";
+  PRN_CHECK(prn::looks_like_music(song));
+
+  auto video = make(prn::SourceKind::Smtc, "Chrome", "Chrome");
+  video.web_host = "youtube.com";
+  video.genre = "Gaming";
+  PRN_CHECK(!prn::looks_like_music(video));
+}

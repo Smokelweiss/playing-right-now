@@ -37,13 +37,15 @@ bool is_browser(const std::string &app)
          contains(app, "safari");
 }
 
-// The extension host stores the page hostname in `appId`; it looks like
+// The extension host stores the page hostname in `web_host` (and in `appId`
+// when the session came straight from the extension); it looks like
 // "music.youtube.com" (no scheme, no path).
 std::string page_host(const NowPlayingState &state)
 {
-  if (state.kind != SourceKind::Extension)
-    return {};
-  std::string host = lower_ascii(state.app_id);
+  std::string host = state.web_host;
+  if (host.empty() && state.kind == SourceKind::Extension)
+    host = state.app_id;
+  host = lower_ascii(std::move(host));
   const size_t cut = host.find_first_of("/:?#");
   if (cut != std::string::npos)
     host.resize(cut);
@@ -73,12 +75,14 @@ bool music_host(const std::string &host)
          host_is(host, "audius.co") || host_is(host, "mixcloud.com");
 }
 
-bool video_host(const std::string &host)
+std::string page_category(const NowPlayingState &state)
 {
-  return host_is(host, "youtube.com") || host_is(host, "youtu.be") ||
-         host_is(host, "twitch.tv") || host_is(host, "vimeo.com") ||
-         host_is(host, "dailymotion.com") || host_is(host, "rutube.ru") ||
-         host_is(host, "kick.com");
+  std::string category = lower_ascii(state.genre);
+  const size_t first = category.find_first_not_of(" \t");
+  if (first == std::string::npos)
+    return {};
+  const size_t last = category.find_last_not_of(" \t");
+  return category.substr(first, last - first + 1);
 }
 
 } // namespace
@@ -91,12 +95,18 @@ bool looks_like_music(const NowPlayingState &state)
     return true; // Spotify, VLC, foobar2000 and friends are music players.
 
   const std::string host = page_host(state);
+  const std::string category = page_category(state);
   if (!host.empty()) {
     if (music_host(host))
       return true;
-    if (video_host(host))
-      return false;
-    // A random web page that happens to play audio is not evidence of music.
+    // YouTube puts the video category into the page metadata ("Music",
+    // "Education", "Entertainment", …) in English regardless of the UI
+    // language. Music watched on plain youtube.com carries "Music" even
+    // though the host itself is not music.youtube.com, so the category beats
+    // the generic "video site" and "unknown page" verdicts.
+    if (!category.empty())
+      return category == "music";
+    // A random page that happens to play audio is not evidence of music.
     return false;
   }
 
