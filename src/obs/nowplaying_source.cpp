@@ -28,6 +28,7 @@
 #include <chrono>
 #include <cstdio>
 #include <filesystem>
+#include <map>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -342,6 +343,18 @@ std::string theme_label(const std::string &name)
 // ---------------------------------------------------------------------------
 // Overlay plumbing
 // ---------------------------------------------------------------------------
+const char *lookup_outcome_name(LookupOutcome outcome)
+{
+  switch (outcome) {
+  case LookupOutcome::Music:
+    return "music";
+  case LookupOutcome::NotMusic:
+    return "not-music";
+  default:
+    return "unknown";
+  }
+}
+
 void publish(SourceData *sd, const std::string &json, bool clear)
 {
   proc_handler_t *ph = obs_source_get_proc_handler(sd->browser);
@@ -363,11 +376,72 @@ void worker_loop(SourceData *sd)
   bool published = false;
   bool logged_first = false;
   bool logged_empty = false;
+  bool logged_hold = false;
   int64_t last_publish_ms = 0;
   int64_t empty_since_ms = 0;
   std::string artwork_raw;
   std::string artwork_escaped;
   std::string looked_up_title;
+  std::string selected_label;
+  std::string logged_content;
+
+  // Transition-only diagnostics: the overlay behaviour is a chain of
+  // timestamps (what the platform reports -> what the filter accepts -> what
+  // the selector picks -> what the browser is told), so every line carries the
+  // worker clock and only a change is logged. This is what makes a delayed or
+  // unexpected show/hide visible after the fact.
+  const int64_t trace_start = steady_ms();
+  const auto trace = [&](const std::string &line) {
+    blog(LOG_INFO, "[prn-trace] +%lldms %s", static_cast<long long>(steady_ms() - trace_start),
+         line.c_str());
+  };
+
+  struct ProbeState {
+    std::string label;
+    std::string status;
+    std::string music;
+    bool allowed{true};
+    bool audible{false};
+    bool audio_pending{false};
+    int64_t audio_pending_since{0};
+  };
+  std::map<std::string, ProbeState> probes;
+
+  const auto probe_key = [](const NowPlayingState &st) {
+    return st.source_id + "\x1f" + st.title + "\x1f" + st.artist;
+  };
+  const auto probe_label = [](const NowPlayingState &st) {
+    std::string app = st.app_name.empty() ? st.app_id : st.app_name;
+    if (app.empty())
+      app = st.source_id;
+    std::string label = app + " '" + st.title + "'";
+    if (!st.artist.empty())
+      label += " — '" + st.artist + "'";
+    return label;
+  };
+  const auto describe = [&](const NowPlayingState &st) {
+    std::string text = probe_label(st) + " src=" + st.source_id;
+    text += " status=" + std::string(status_to_string(st.status));
+    text += " audio=" + std::to_string(st.audio_level);
+    if (!st.media_type.empty())
+      text += " media=" + st.media_type;
+    if (!st.album.empty())
+      text += " album='" + st.album + "'";
+    if (!st.web_host.empty())
+      text += " host=" + st.web_host;
+    if (st.duration_ms > 0) {
+      text += " pos=" + std::to_string(st.position_ms / 1000) + "s/" +
+              std::to_string(st.duration_ms / 1000) + "s";
+    }
+    return text;
+  };
+
+  {
+    std::lock_guard<std::mutex> lock(sd->mutex);
+    logged_content = sd->content;
+    trace("worker: start content=" + sd->content + " filter='" + sd->source_filter + "' poll=" +
+          std::to_string(sd->poll_interval) + "ms fade=" + std::to_string(sd->options.fade_ms) + "ms");
+  }
 
   while (!sd->stop.load()) {
     const bool force_publish = sd->republish.exchange(false);
@@ -383,20 +457,103 @@ void worker_loop(SourceData *sd)
       interval = sd->poll_interval;
     }
 
-    const auto candidates = sd->service->poll(steady_ms());
+    if (content != logged_content) {
+      trace("worker: content -> " + content);
+      logged_content = content;
+    }
 
+    const int64_t poll_started = steady_ms();
+    const auto candidates = sd->service->poll(steady_ms());
+    const int64_t poll_cost = steady_ms() - poll_started;
+    if (poll_cost >= 500)
+      trace("poll: took " + std::to_string(poll_cost) + " ms");
+
+    const bool content_music = content == "music";
+    std::map<std::string, bool> seen;
     std::vector<NowPlayingState> accepted;
     accepted.reserve(candidates.size());
+
     for (const auto &c : candidates) {
-      if (!c.valid || !source_matches(c, filter))
+      if (!c.valid)
         continue;
-      if (content == "music") {
+
+      const int64_t now = steady_ms();
+      const std::string key = probe_key(c);
+      const bool allowed = source_matches(c, filter);
+      const bool audible = c.audio_level > 8;
+      const auto inserted = probes.emplace(key, ProbeState{});
+      ProbeState &probe = inserted.first->second;
+      const std::string label = probe_label(c);
+      seen[key] = true;
+
+      if (inserted.second) {
+        probe.label = label;
+        probe.status = status_to_string(c.status);
+        probe.allowed = allowed;
+        probe.audible = audible;
+        trace("candidate + " + describe(c));
+      } else {
+        const std::string status = status_to_string(c.status);
+        if (status != probe.status) {
+          trace("candidate status " + label + ": " + probe.status + " -> " + status + " (audio=" +
+                std::to_string(c.audio_level) + ")");
+          probe.status = status;
+        }
+        if (audible != probe.audible) {
+          // Core Audio peaks flicker between tracks and during quiet passages;
+          // only a stable crossing counts as "sound started/stopped".
+          if (probe.audio_pending != audible) {
+            probe.audio_pending = audible;
+            probe.audio_pending_since = now;
+          } else if (now - probe.audio_pending_since >= 600) {
+            trace(std::string("candidate audio ") + label + ": " +
+                  (audible ? "audible" : "silent") + " (level=" + std::to_string(c.audio_level) +
+                  ")");
+            probe.audible = audible;
+            probe.audio_pending = audible;
+            probe.audio_pending_since = 0;
+          }
+        } else {
+          probe.audio_pending = audible;
+          probe.audio_pending_since = 0;
+        }
+        if (allowed != probe.allowed) {
+          trace("candidate filter " + label + ": " +
+                (allowed ? "accepted" : "hidden by source filter"));
+          probe.allowed = allowed;
+        }
+        probe.label = label;
+      }
+
+      const auto set_music = [&](const std::string &value) {
+        if (probe.music == value)
+          return;
+        probe.music = value;
+        trace("candidate music " + label + " (status=" + probe.status + "): " + value);
+      };
+
+      if (!allowed) {
+        set_music("filtered by source filter");
+        continue;
+      }
+
+      if (content_music) {
         const MusicVerdict verdict = classify_music(c);
-        if (verdict == MusicVerdict::NotMusic)
+        if (verdict == MusicVerdict::Music) {
+          set_music("music");
+        } else if (verdict == MusicVerdict::NotMusic) {
+          set_music("not-music (known from the session)");
           continue;
-        if (verdict == MusicVerdict::NeedsLookup) {
-          const LookupOutcome outcome = sd->youtube_lookup.lookup_music(
-              c.title, c.artist, &sd->stop);
+        } else {
+          const int64_t lookup_started = steady_ms();
+          const LookupOutcome outcome =
+              sd->youtube_lookup.lookup_music(c.title, c.artist, &sd->stop);
+          const int64_t lookup_ms = steady_ms() - lookup_started;
+          set_music(std::string("lookup:") + lookup_outcome_name(outcome));
+          if (lookup_ms >= 50) {
+            trace("candidate lookup " + label + ": " + lookup_outcome_name(outcome) + " in " +
+                  std::to_string(lookup_ms) + " ms");
+          }
           if (outcome != LookupOutcome::Music) {
             if (outcome == LookupOutcome::Unknown &&
                 looked_up_title != normalize_title(c.title)) {
@@ -412,8 +569,23 @@ void worker_loop(SourceData *sd)
           }
           looked_up_title = normalize_title(c.title);
         }
+      } else {
+        set_music("all content, no music filter");
       }
+
       accepted.push_back(c);
+    }
+
+    std::vector<std::string> gone;
+    for (const auto &entry : probes)
+      if (seen.find(entry.first) == seen.end())
+        gone.push_back(entry.first);
+    for (const auto &key : gone) {
+      const auto it = probes.find(key);
+      if (it == probes.end())
+        continue;
+      trace("candidate - " + it->second.label);
+      probes.erase(it);
     }
 
     const auto decision = selector.update(accepted, steady_ms());
@@ -423,10 +595,43 @@ void worker_loop(SourceData *sd)
       if (c.valid && c.source_id == selector.current_source())
         current = &c;
 
+    if (decision.changed) {
+      if (decision.cleared) {
+        trace("selector: clear (was " + selected_label + ")");
+        selected_label.clear();
+      } else {
+        std::string label = decision.source_id;
+        for (const auto &c : accepted)
+          if (c.source_id == decision.source_id) {
+            label = probe_label(c);
+            break;
+          }
+        trace("selector: current " + label + " (" + decision.source_id + ")");
+        selected_label = label;
+      }
+    }
+
+    if (!current && !selector.current_source().empty()) {
+      if (!logged_hold) {
+        trace("selector: holds " + (selected_label.empty() ? selector.current_source() : selected_label) +
+              " but it is not accepted this poll (accepted=" + std::to_string(accepted.size()) +
+              ", selector='" + selector.current_source() + "')");
+        logged_hold = true;
+      }
+    } else {
+      logged_hold = false;
+    }
+
     if (decision.cleared || !current) {
       std::lock_guard<std::mutex> lock(sd->mutex);
       if (published && sd->browser) {
+        std::string reason = "current candidate not accepted";
+        if (decision.cleared)
+          reason = "selector cleared";
+        else if (accepted.empty())
+          reason = "accepted empty (selector holds '" + selector.current_source() + "')";
         publish(sd, "{}", true);
+        trace("overlay: hide (" + reason + ", fade=" + std::to_string(options.fade_ms) + "ms)");
         published = false;
       }
       sd->last_json.clear();
@@ -456,11 +661,24 @@ void worker_loop(SourceData *sd)
       std::lock_guard<std::mutex> lock(sd->mutex);
       const int64_t now = steady_ms();
       const bool heartbeat = last_publish_ms == 0 || now - last_publish_ms >= kRepublishMs;
-      if ((json != sd->last_json || force_publish || heartbeat) && sd->browser) {
+      const bool state_changed = json != sd->last_json;
+      if ((state_changed || force_publish || heartbeat) && sd->browser) {
+        const bool was_published = published;
         publish(sd, json, false);
         sd->last_json = json;
         last_publish_ms = now;
         published = true;
+        selected_label = probe_label(*current);
+        if (!was_published) {
+          trace("overlay: show " + selected_label + " status=" +
+                std::string(status_to_string(current->status)) + " fade=" +
+                std::to_string(options.fade_ms) + "ms");
+        } else if (state_changed) {
+          trace("overlay: update " + selected_label + " status=" +
+                std::string(status_to_string(current->status)));
+        } else if (force_publish) {
+          trace("overlay: republish " + selected_label);
+        }
         if (!logged_first) {
           blog(LOG_INFO, "[playing-right-now] overlay publishes '%s' (%s)", current->title.c_str(),
                current->app_name.empty() ? current->source_id.c_str() : current->app_name.c_str());

@@ -202,6 +202,19 @@ widget: themes centre their content instead of anchoring it to a screen corner,
 and the scene item can be dragged anywhere. Changing the size updates the
 browser source in place.
 
+## Overlay diagnostics
+
+The worker writes a transition-only timeline to the OBS log with the
+`[prn-trace]` prefix and a `+Nms` worker clock. Each line covers one step of the
+chain: the candidate the platform reported (`candidate +`, `status`, `audio`,
+`music`), the lookup and its duration, the selector decision, and the overlay
+event sent to the browser (`overlay: show`/`update`/`hide`, including the
+configured fade). Nothing is written while the state is unchanged, so a few
+seconds of silence followed by a line is itself a delay measurement. The log
+line timestamp plus the fade value gives the moment the widget finishes
+appearing or disappearing. Compare it with the `status Playing -> Paused` line
+to see how quickly a real play/pause reaches the overlay.
+
 ## HTTP adapters
 
 See [ADAPTERS.md](ADAPTERS.md). They are composite: the platform backend stays
