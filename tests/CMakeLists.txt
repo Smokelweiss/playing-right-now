@@ -7,6 +7,7 @@ add_executable(prn-tests
   test_main.cpp
   test_selector.cpp
   test_filter.cpp
+  test_music.cpp
   test_json.cpp
 )
 target_link_libraries(prn-tests PRIVATE prn-core)

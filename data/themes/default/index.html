@@ -10,7 +10,8 @@
     --text: #f8fafc;
     --muted: #a8b0bf;
     --card: rgba(12, 14, 20, 0.78);
-    --radius: 20px;
+    --radius: clamp(12px, 5vh, 20px);
+    --fade: 400ms;
   }
 
   html, body {
@@ -24,30 +25,33 @@
     color: var(--text);
   }
 
+  /* The browser page is exactly the source box, so the card is centered in it
+     and follows the scene item wherever the user drags it. */
   .overlay {
     position: fixed;
     inset: 0;
     display: flex;
-    align-items: flex-end;
-    justify-content: flex-start;
-    padding: clamp(20px, 3vw, 64px);
+    align-items: center;
+    justify-content: center;
+    padding: clamp(8px, 5vh, 24px);
     box-sizing: border-box;
   }
 
   .card {
     display: flex;
     align-items: center;
-    gap: clamp(14px, 1.4vw, 24px);
-    max-width: min(880px, 92vw);
-    padding: clamp(14px, 1.2vw, 20px);
+    gap: clamp(10px, 5vh, 24px);
+    max-width: 100%;
+    padding: clamp(8px, 5vh, 20px);
     border-radius: var(--radius);
     background: var(--card);
     border: 1px solid rgba(255, 255, 255, 0.09);
     box-shadow: 0 18px 50px rgba(0, 0, 0, 0.55), 0 2px 8px rgba(0, 0, 0, 0.4);
     backdrop-filter: blur(14px) saturate(1.1);
     opacity: 0;
-    transform: translateY(18px) scale(0.985);
-    transition: opacity 0.45s ease, transform 0.45s cubic-bezier(0.2, 0.7, 0.2, 1);
+    transform: translateY(14px) scale(0.985);
+    transition: opacity var(--fade) ease,
+                transform var(--fade) cubic-bezier(0.2, 0.7, 0.2, 1);
     will-change: opacity, transform;
   }
 
@@ -61,7 +65,7 @@
   }
 
   @keyframes enter {
-    0%   { opacity: 0; transform: translateY(22px) scale(0.97); }
+    0%   { opacity: 0; transform: translateY(18px) scale(0.97); }
     60%  { opacity: 1; }
     100% { opacity: 1; transform: none; }
   }
@@ -69,9 +73,9 @@
   .art {
     position: relative;
     flex: 0 0 auto;
-    width: clamp(88px, 7vw, 156px);
-    height: clamp(88px, 7vw, 156px);
-    border-radius: clamp(12px, 1vw, 18px);
+    width: clamp(56px, 46vh, 156px);
+    height: clamp(56px, 46vh, 156px);
+    border-radius: clamp(10px, 3vh, 18px);
     overflow: hidden;
     background: linear-gradient(135deg, rgba(103, 232, 249, 0.18), rgba(167, 139, 250, 0.18));
     box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08);
@@ -93,7 +97,7 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    font-size: clamp(30px, 3vw, 54px);
+    font-size: clamp(24px, 22vh, 54px);
     color: rgba(255, 255, 255, 0.82);
     text-shadow: 0 2px 14px rgba(0, 0, 0, 0.4);
   }
@@ -102,16 +106,15 @@
     min-width: 0;
     display: flex;
     flex-direction: column;
-    gap: clamp(3px, 0.35vw, 7px);
+    gap: clamp(2px, 1.2vh, 7px);
     flex: 1 1 auto;
   }
 
   .eyebrow {
     display: flex;
     align-items: center;
-    gap: 10px;
-    min-height: 16px;
-    font-size: clamp(10px, 0.72vw, 13px);
+    gap: 8px;
+    font-size: clamp(9px, 5vh, 13px);
     letter-spacing: 0.18em;
     text-transform: uppercase;
     color: var(--muted);
@@ -122,7 +125,7 @@
     display: inline-flex;
     align-items: flex-end;
     gap: 3px;
-    height: 14px;
+    height: 1.1em;
   }
 
   .eq i {
@@ -157,7 +160,7 @@
   }
 
   .title {
-    font-size: clamp(18px, 1.5vw, 32px);
+    font-size: clamp(14px, 10vh, 32px);
     font-weight: 700;
     line-height: 1.2;
     white-space: nowrap;
@@ -166,7 +169,7 @@
   }
 
   .artist {
-    font-size: clamp(14px, 1.05vw, 22px);
+    font-size: clamp(11px, 7vh, 22px);
     font-weight: 500;
     color: #dbe1ea;
     white-space: nowrap;
@@ -175,7 +178,7 @@
   }
 
   .album {
-    font-size: clamp(11px, 0.82vw, 15px);
+    font-size: clamp(9px, 5vh, 15px);
     color: var(--muted);
     white-space: nowrap;
     overflow: hidden;
@@ -183,7 +186,7 @@
   }
 
   .progress {
-    margin-top: clamp(6px, 0.5vw, 10px);
+    margin-top: clamp(3px, 1.6vh, 10px);
     height: 3px;
     border-radius: 999px;
     background: rgba(255, 255, 255, 0.14);
@@ -236,6 +239,15 @@
   var state = { positionMs: 0, durationMs: 0, playing: false, since: 0 };
   var lastKey = "";
   var lastArtwork = null;
+  var lastUpdateAt = 0;
+
+  // The user picks the hide animation in the source properties; the plugin
+  // forwards it as options.fadeMs on every update.
+  function applyFade(options) {
+    var ms = Number(options && options.fadeMs);
+    if (!isFinite(ms) || ms < 0) ms = 400;
+    document.documentElement.style.setProperty("--fade", ms + "ms");
+  }
 
   function show(on) {
     card.classList.toggle("visible", on);
@@ -266,10 +278,12 @@
     var options = data.options || {};
     var playing = data.playing === true || data.status === "playing";
 
+    applyFade(options);
     state.positionMs = Number(data.positionMs) || 0;
     state.durationMs = Number(data.durationMs) || 0;
     state.playing = playing;
     state.since = performance.now();
+    lastUpdateAt = Date.now();
 
     card.classList.toggle("paused", !playing);
 
@@ -313,8 +327,19 @@
   function onClear() {
     lastKey = "";
     lastArtwork = null;
+    lastUpdateAt = 0;
     show(false);
   }
+
+  // Safety net: if the plugin stops publishing (source reloaded, OBS restarted
+  // a page that never loaded), a stale card must not stay on stream forever.
+  // The plugin republishes every two seconds while something plays.
+  setInterval(function () {
+    if (lastUpdateAt && Date.now() - lastUpdateAt > 6000) {
+      lastUpdateAt = 0;
+      show(false);
+    }
+  }, 1500);
 
   function frame() {
     if (state.durationMs > 0) {

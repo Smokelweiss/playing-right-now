@@ -4,31 +4,47 @@
 <meta charset="utf-8">
 <title>Playing Right Now — Minimal</title>
 <style>
+  :root {
+    --fade: 400ms;
+  }
+
   html, body {
     margin: 0;
+    width: 100%;
     height: 100%;
     background: transparent;
     overflow: hidden;
     font-family: "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif;
     color: #fff;
   }
-  .line {
+
+  /* The page is the source box, so the line is centered in it and moves with
+     the scene item instead of being pinned to a screen corner. */
+  .stage {
     position: fixed;
-    left: clamp(24px, 3vw, 64px);
-    bottom: clamp(18px, 2.4vw, 56px);
+    inset: 0;
     display: flex;
     align-items: center;
-    gap: 12px;
+    justify-content: center;
+    padding: clamp(8px, 6vh, 28px);
+    box-sizing: border-box;
+  }
+
+  .line {
+    display: flex;
+    align-items: center;
+    gap: clamp(6px, 4vh, 16px);
+    max-width: 100%;
     opacity: 0;
-    transform: translateY(8px);
-    transition: opacity .4s ease, transform .4s ease;
+    transform: translateY(clamp(4px, 2vh, 10px));
+    transition: opacity var(--fade) ease, transform var(--fade) ease;
     text-shadow: 0 2px 14px rgba(0, 0, 0, .75);
-    max-width: 88vw;
   }
   .line.on { opacity: 1; transform: none; }
+
   .dot {
-    width: .55em;
-    height: .55em;
+    width: clamp(7px, 5vh, 14px);
+    height: clamp(7px, 5vh, 14px);
     border-radius: 50%;
     background: #67e8f9;
     box-shadow: 0 0 14px rgba(103, 232, 249, .9);
@@ -37,8 +53,9 @@
   }
   .dot.paused { animation: none; background: #94a3b8; box-shadow: none; }
   @keyframes pulse { 50% { opacity: .35; } }
+
   .text {
-    font-size: clamp(20px, 1.9vw, 40px);
+    font-size: clamp(16px, 22vh, 64px);
     font-weight: 650;
     line-height: 1.15;
     white-space: nowrap;
@@ -50,9 +67,11 @@
 </style>
 </head>
 <body>
-<div class="line" id="line">
-  <span class="dot" id="dot"></span>
-  <span class="text" id="text"></span>
+<div class="stage">
+  <div class="line" id="line">
+    <span class="dot" id="dot"></span>
+    <span class="text" id="text"></span>
+  </div>
 </div>
 <script>
 (function () {
@@ -60,10 +79,21 @@
   var line = document.getElementById("line");
   var dot = document.getElementById("dot");
   var text = document.getElementById("text");
+  var lastUpdateAt = 0;
+
+  // The hide animation length comes from the source properties.
+  function applyFade(options) {
+    var ms = Number(options && options.fadeMs);
+    if (!isFinite(ms) || ms < 0) ms = 400;
+    document.documentElement.style.setProperty("--fade", ms + "ms");
+  }
 
   function onUpdate(event) {
     var d = event.detail || {};
     var options = d.options || {};
+    applyFade(options);
+    lastUpdateAt = Date.now();
+
     text.textContent = "";
     if (d.artist) {
       var artist = document.createElement("span");
@@ -78,7 +108,7 @@
     var title = document.createElement("span");
     title.textContent = d.title || "";
     text.appendChild(title);
-    if (options.source && d.appName) {
+    if (options.source !== false && d.appName) {
       var app = document.createElement("span");
       app.className = "sep";
       app.textContent = "\u00b7 " + String(d.appName).replace(/\.exe$/i, "");
@@ -88,7 +118,19 @@
     line.classList.add("on");
   }
 
-  function onClear() { line.classList.remove("on"); }
+  function onClear() {
+    lastUpdateAt = 0;
+    line.classList.remove("on");
+  }
+
+  // The plugin republishes every two seconds while media plays; a missed
+  // clear must not leave a stale line on stream.
+  setInterval(function () {
+    if (lastUpdateAt && Date.now() - lastUpdateAt > 6000) {
+      lastUpdateAt = 0;
+      line.classList.remove("on");
+    }
+  }, 1500);
 
   window.addEventListener("obsNowPlayingUpdate", onUpdate);
   window.addEventListener("obsNowPlayingClear", onClear);

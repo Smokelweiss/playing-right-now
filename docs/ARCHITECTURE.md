@@ -100,13 +100,19 @@ Candidates are scored:
 
 Switching rules:
 
+- Only sources that are actually playing take part in scoring. A paused source
+  is never a candidate; it only survives through the grace window below.
 - A challenger must lead the current source by `lead_margin` (2) for
-  `switch_hold_ms` (1500 ms) before it takes over. A source that is already
-  playing does not freeze switching forever.
+  `switch_hold_ms` (1500 ms) before it takes over. A paused current source can
+  always be challenged by something that starts playing.
 - When the current source pauses, it is kept for `pause_grace_ms` (5 s) so a
-  short pause does not swap the overlay to another app.
-- When it stops, the overlay clears after `stop_grace_ms` (3 s).
-- No candidates → `obsNowPlayingClear`.
+  short pause does not hide the overlay. A track paused at its very end
+  (`positionMs >= durationMs - 1000`) counts as finished and skips this grace.
+- When it stops (or a non-playing source disappears), the overlay clears after
+  `stop_grace_ms` (3 s).
+- No playable candidates → `obsNowPlayingClear`.
+
+The selector is pure logic with an injected clock, covered by unit tests.
 
 The selector is pure logic with an injected clock, covered by unit tests.
 
@@ -121,12 +127,34 @@ The selector is pure logic with an injected clock, covered by unit tests.
 
 Implementation: `src/core/filter.cpp`, unit tested.
 
+## Music filter
+
+`content=music` (the default) keeps the overlay to music. SMTC/MPRIS give no
+page URL, so browser sessions are the only ambiguous class:
+
+- Non-browser apps (Spotify, VLC, foobar2000, …) always count.
+- An extension session carries the page hostname (`appId`); music services
+  (`music.youtube.com`, `open.spotify.com`, SoundCloud, …) count, video sites
+  (YouTube, Twitch, …) and unknown pages do not.
+- A browser session without a hostname counts only when album metadata is
+  present: music services publish it, ordinary videos do not.
+
+`content=all` disables the filter. Implementation: `src/core/music_filter.cpp`,
+unit tested.
+
 ## Overlay options
 
-Source properties: theme, source filter, poll interval, show artwork, show
-album, show source app, show status, show progress. Options are re-read on
-`update()` and the next payload is re-published (`republish` flag), so toggling
-does not require the player to change track.
+Source properties: theme (dropdown filled from `data/themes`), widget size,
+content (music/all), app preset, refresh rate, hide animation, show artwork,
+show album, show source app, show status, show progress. There are no free-text
+fields. Options are re-read on `update()` and the next payload is re-published
+(`republish` flag), so toggling does not require the player to change track.
+
+The private browser is fixed to the widget size (`480×120`, `640×180`,
+`960×270`), and the source reports the same bounds. The page is therefore the
+widget: themes centre their content instead of anchoring it to a screen corner,
+and the scene item can be dragged anywhere. Changing the size updates the
+browser source in place.
 
 ## HTTP adapters
 

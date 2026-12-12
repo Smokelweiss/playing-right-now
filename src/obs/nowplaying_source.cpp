@@ -14,13 +14,16 @@
 #include "core/adapters.hpp"
 #include "core/extension_state.hpp"
 #include "core/filter.hpp"
+#include "core/music_filter.hpp"
 #include "core/selector.hpp"
 #include "platform_interface.hpp"
 
 #include <obs-module.h>
 #include <util/bmem.h>
 
+#include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <chrono>
 #include <cstdio>
 #include <filesystem>
@@ -30,6 +33,9 @@
 #include <vector>
 
 #define SETTING_THEME "theme"
+#define SETTING_SIZE "size"
+#define SETTING_CONTENT "content"
+#define SETTING_FADE "fade_ms"
 #define SETTING_SOURCE_FILTER "source_filter"
 #define SETTING_POLL_INTERVAL "poll_interval"
 #define SETTING_SHOW_ARTWORK "show_artwork"
@@ -43,7 +49,10 @@ namespace prn {
 namespace {
 
 constexpr int32_t kDefaultPollMs = 200;
+constexpr int32_t kDefaultFadeMs = 400;
 constexpr const char *kDefaultTheme = "default";
+constexpr const char *kDefaultSize = "medium";
+constexpr const char *kDefaultContent = "music";
 // Re-send the current state even when it did not change. The overlay page can
 // finish loading (or be reloaded by OBS) after the first publish, and a paused
 // track keeps the same JSON, so a change-only publisher would leave the
@@ -56,12 +65,47 @@ int64_t steady_ms()
   return duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
 }
 
+std::string lower_ascii(std::string value)
+{
+  for (char &c : value)
+    c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+  return value;
+}
+
+struct Dimensions {
+  int32_t width;
+  int32_t height;
+};
+
+// The browser page is exactly as large as the widget, so a scene item's
+// selection box matches what the viewer sees and the source can be dragged
+// anywhere on the canvas instead of being a full-screen transparent layer.
+Dimensions dimensions_for(const std::string &size)
+{
+  if (size == "small")
+    return {480, 120};
+  if (size == "large")
+    return {960, 270};
+  return {640, 180};
+}
+
+// 0 is a valid choice ("instant"), so a missing key must be distinguished from
+// a saved zero: only a user-chosen value counts.
+int32_t read_fade(obs_data_t *settings)
+{
+  const int32_t fade = static_cast<int32_t>(obs_data_get_int(settings, SETTING_FADE));
+  if (!obs_data_has_user_value(settings, SETTING_FADE))
+    return kDefaultFadeMs;
+  return std::clamp(fade, 0, 5000);
+}
+
 struct OverlayOptions {
   bool artwork{true};
   bool album{true};
   bool source{true};
   bool status{true};
   bool progress{true};
+  int32_t fade_ms{kDefaultFadeMs};
 };
 
 struct SourceData {
@@ -74,10 +118,14 @@ struct SourceData {
   std::mutex mutex; // guards browser, last_json and the resolved theme
   std::string last_json;
   std::string theme;
+  std::string size{kDefaultSize};
+  std::string content{kDefaultContent};
   std::string source_filter;
   std::string theme_url;
   OverlayOptions options;
   int32_t poll_interval{kDefaultPollMs};
+  int32_t width{640};
+  int32_t height{180};
   bool browser_showing{false};
 };
 
@@ -154,7 +202,8 @@ std::string build_state_json(const NowPlayingState &st, const OverlayOptions &op
   j += std::string(",\"album\":") + (opt.album ? "true" : "false");
   j += std::string(",\"source\":") + (opt.source ? "true" : "false");
   j += std::string(",\"status\":") + (opt.status ? "true" : "false");
-  j += std::string(",\"progress\":") + (opt.progress ? "true" : "false") + "}";
+  j += std::string(",\"progress\":") + (opt.progress ? "true" : "false");
+  j += ",\"fadeMs\":" + std::to_string(opt.fade_ms > 0 ? opt.fade_ms : 0) + "}";
   j += "}";
   return j;
 }
@@ -235,6 +284,57 @@ std::string resolve_theme_with_fallback(const std::string &theme)
   return resolve_theme_url(kDefaultTheme);
 }
 
+// Themes ship in <plugin data>/themes. The property dialog lists whatever is
+// installed there, so a user can drop a custom theme folder next to the bundled
+// ones and pick it from the dropdown without typing a path.
+std::filesystem::path themes_root()
+{
+  char *module_file = obs_module_file("themes/default/index.html");
+  if (!module_file)
+    return {};
+  std::filesystem::path page{module_file};
+  bfree(module_file);
+  return page.parent_path().parent_path();
+}
+
+std::vector<std::string> available_themes()
+{
+  std::vector<std::string> names;
+  try {
+    const std::filesystem::path root = themes_root();
+    if (!root.empty()) {
+      for (const auto &entry : std::filesystem::directory_iterator(root)) {
+        std::error_code ec;
+        if (!entry.is_directory(ec))
+          continue;
+        if (!std::filesystem::exists(entry.path() / "index.html"))
+          continue;
+        names.push_back(entry.path().filename().string());
+      }
+    }
+  } catch (...) {
+    // Fall through to the bundled names below.
+  }
+
+  if (names.empty())
+    names = {"default", "minimal", "square", "ticker"};
+
+  std::sort(names.begin(), names.end());
+  const auto it = std::find(names.begin(), names.end(), kDefaultTheme);
+  if (it != names.end() && it != names.begin())
+    std::iter_swap(names.begin(), it);
+  return names;
+}
+
+std::string theme_label(const std::string &name)
+{
+  if (name.empty())
+    return name;
+  std::string label = name;
+  label[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(label[0])));
+  return label;
+}
+
 // ---------------------------------------------------------------------------
 // Overlay plumbing
 // ---------------------------------------------------------------------------
@@ -268,11 +368,13 @@ void worker_loop(SourceData *sd)
     const bool force_publish = sd->republish.exchange(false);
     OverlayOptions options;
     std::string filter;
+    std::string content;
     int32_t interval;
     {
       std::lock_guard<std::mutex> lock(sd->mutex);
       options = sd->options;
       filter = sd->source_filter;
+      content = sd->content;
       interval = sd->poll_interval;
     }
 
@@ -280,9 +382,13 @@ void worker_loop(SourceData *sd)
 
     std::vector<NowPlayingState> accepted;
     accepted.reserve(candidates.size());
-    for (const auto &c : candidates)
-      if (c.valid && source_matches(c, filter))
-        accepted.push_back(c);
+    for (const auto &c : candidates) {
+      if (!c.valid || !source_matches(c, filter))
+        continue;
+      if (content == "music" && !looks_like_music(c))
+        continue;
+      accepted.push_back(c);
+    }
 
     const auto decision = selector.update(accepted, steady_ms());
 
@@ -355,8 +461,8 @@ void ensure_browser(SourceData *sd)
 
   obs_data_t *settings = obs_data_create();
   obs_data_set_string(settings, "url", sd->theme_url.c_str());
-  obs_data_set_int(settings, "width", 1920);
-  obs_data_set_int(settings, "height", 1080);
+  obs_data_set_int(settings, "width", sd->width);
+  obs_data_set_int(settings, "height", sd->height);
   obs_data_set_int(settings, "fps", 30);
   obs_data_set_bool(settings, "is_local_file", false);
   obs_data_set_bool(settings, "shutdown", false);
@@ -385,6 +491,15 @@ void *create(obs_data_t *settings, obs_source_t *source)
   sd->context = source;
   sd->service = with_extension(with_http_adapters(create_detection_service()));
   sd->theme = obs_data_get_string(settings, SETTING_THEME);
+  sd->size = obs_data_get_string(settings, SETTING_SIZE);
+  if (sd->size.empty())
+    sd->size = kDefaultSize;
+  const Dimensions dims = dimensions_for(sd->size);
+  sd->width = dims.width;
+  sd->height = dims.height;
+  sd->content = obs_data_get_string(settings, SETTING_CONTENT);
+  if (sd->content.empty())
+    sd->content = kDefaultContent;
   sd->source_filter = obs_data_get_string(settings, SETTING_SOURCE_FILTER);
   sd->poll_interval = static_cast<int32_t>(obs_data_get_int(settings, SETTING_POLL_INTERVAL));
   if (sd->poll_interval <= 0)
@@ -395,6 +510,7 @@ void *create(obs_data_t *settings, obs_source_t *source)
   sd->options.source = obs_data_get_bool(settings, SETTING_SHOW_SOURCE);
   sd->options.status = obs_data_get_bool(settings, SETTING_SHOW_STATUS);
   sd->options.progress = obs_data_get_bool(settings, SETTING_SHOW_PROGRESS);
+  sd->options.fade_ms = read_fade(settings);
 
   sd->theme_url = resolve_theme_with_fallback(sd->theme);
   ensure_browser(sd);
@@ -446,7 +562,25 @@ void update(void *data, obs_data_t *settings)
     }
   }
 
+  const std::string size = obs_data_get_string(settings, SETTING_SIZE);
+  if (size != sd->size) {
+    sd->size = size.empty() ? kDefaultSize : size;
+    const Dimensions dims = dimensions_for(sd->size);
+    sd->width = dims.width;
+    sd->height = dims.height;
+    if (sd->browser) {
+      obs_data_t *browser_settings = obs_source_get_settings(sd->browser);
+      obs_data_set_int(browser_settings, "width", sd->width);
+      obs_data_set_int(browser_settings, "height", sd->height);
+      obs_source_update(sd->browser, browser_settings);
+      obs_data_release(browser_settings);
+    }
+  }
+
   sd->source_filter = obs_data_get_string(settings, SETTING_SOURCE_FILTER);
+  sd->content = obs_data_get_string(settings, SETTING_CONTENT);
+  if (sd->content.empty())
+    sd->content = kDefaultContent;
   sd->poll_interval = static_cast<int32_t>(obs_data_get_int(settings, SETTING_POLL_INTERVAL));
   if (sd->poll_interval <= 0)
     sd->poll_interval = kDefaultPollMs;
@@ -456,6 +590,7 @@ void update(void *data, obs_data_t *settings)
   sd->options.source = obs_data_get_bool(settings, SETTING_SHOW_SOURCE);
   sd->options.status = obs_data_get_bool(settings, SETTING_SHOW_STATUS);
   sd->options.progress = obs_data_get_bool(settings, SETTING_SHOW_PROGRESS);
+  sd->options.fade_ms = read_fade(settings);
 
   // Force a republish with the new options on the next worker tick.
   sd->last_json.clear();
@@ -464,6 +599,9 @@ void update(void *data, obs_data_t *settings)
 void get_defaults(obs_data_t *settings)
 {
   obs_data_set_default_string(settings, SETTING_THEME, kDefaultTheme);
+  obs_data_set_default_string(settings, SETTING_SIZE, kDefaultSize);
+  obs_data_set_default_string(settings, SETTING_CONTENT, kDefaultContent);
+  obs_data_set_default_int(settings, SETTING_FADE, kDefaultFadeMs);
   obs_data_set_default_string(settings, SETTING_SOURCE_FILTER, "");
   obs_data_set_default_int(settings, SETTING_POLL_INTERVAL, kDefaultPollMs);
   obs_data_set_default_bool(settings, SETTING_SHOW_ARTWORK, true);
@@ -475,21 +613,89 @@ void get_defaults(obs_data_t *settings)
 
 obs_properties_t *get_properties(void *data)
 {
+  SourceData *sd = static_cast<SourceData *>(data);
   obs_properties_t *props = obs_properties_create();
-  obs_properties_add_text(props, SETTING_THEME, obs_module_text("Theme"), OBS_TEXT_DEFAULT);
-  obs_properties_add_text(props, SETTING_SOURCE_FILTER, obs_module_text("SourceFilter"), OBS_TEXT_DEFAULT);
-  obs_properties_add_int_slider(props, SETTING_POLL_INTERVAL, obs_module_text("PollInterval"), 50, 2000, 50);
+
+  const std::string current_theme = sd ? sd->theme : std::string(kDefaultTheme);
+  obs_property_t *theme = obs_properties_add_list(props, SETTING_THEME, obs_module_text("Theme"),
+                                                  OBS_COMBO_TYPE_LIST,
+                                                  OBS_COMBO_FORMAT_STRING);
+  const auto themes = available_themes();
+  for (const auto &name : themes)
+    obs_property_list_add_string(theme, theme_label(name).c_str(), name.c_str());
+  // Keep a theme that came from an older configuration (a URL or a path) visible
+  // instead of silently resetting it to the first entry of the list.
+  if (!current_theme.empty() &&
+      std::find(themes.begin(), themes.end(), current_theme) == themes.end())
+    obs_property_list_add_string(theme, obs_module_text("ThemeCustom"), current_theme.c_str());
+
+  obs_property_t *size = obs_properties_add_list(props, SETTING_SIZE,
+                                                 obs_module_text("OverlaySize"),
+                                                 OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
+  obs_property_list_add_string(size, obs_module_text("SizeSmall"), "small");
+  obs_property_list_add_string(size, obs_module_text("SizeMedium"), "medium");
+  obs_property_list_add_string(size, obs_module_text("SizeLarge"), "large");
+
+  obs_property_t *content = obs_properties_add_list(
+      props, SETTING_CONTENT, obs_module_text("Content"), OBS_COMBO_TYPE_LIST,
+      OBS_COMBO_FORMAT_STRING);
+  obs_property_list_add_string(content, obs_module_text("ContentMusic"), "music");
+  obs_property_list_add_string(content, obs_module_text("ContentAll"), "all");
+
+  obs_property_t *apps = obs_properties_add_list(props, SETTING_SOURCE_FILTER,
+                                                 obs_module_text("AppFilter"),
+                                                 OBS_COMBO_TYPE_LIST,
+                                                 OBS_COMBO_FORMAT_STRING);
+  const char *const kBrowserFilter = "chrome,chromium,msedge,edge,firefox,opera,brave,vivaldi,safari";
+  const char *const kPlayerFilter =
+      "foobar,musicbee,aimp,winamp,mpc,qobuz,tidal,deezer,amazon music,yandex,plex,strawberry,"
+      "clementine,groove,wmplayer";
+  obs_property_list_add_string(apps, obs_module_text("AppAll"), "");
+  obs_property_list_add_string(apps, obs_module_text("AppSpotify"), "spotify");
+  obs_property_list_add_string(apps, obs_module_text("AppVlc"), "vlc");
+  obs_property_list_add_string(apps, obs_module_text("AppBrowsers"), kBrowserFilter);
+  obs_property_list_add_string(apps, obs_module_text("AppPlayers"), kPlayerFilter);
+  if (sd && !sd->source_filter.empty() && sd->source_filter != kBrowserFilter &&
+      sd->source_filter != kPlayerFilter && sd->source_filter != "spotify" &&
+      sd->source_filter != "vlc")
+    obs_property_list_add_string(apps, obs_module_text("AppCustom"),
+                                 sd->source_filter.c_str());
+
+  obs_property_t *fade = obs_properties_add_list(props, SETTING_FADE,
+                                                 obs_module_text("Fade"), OBS_COMBO_TYPE_LIST,
+                                                 OBS_COMBO_FORMAT_INT);
+  obs_property_list_add_int(fade, obs_module_text("FadeNone"), 0);
+  obs_property_list_add_int(fade, obs_module_text("FadeSmooth"), kDefaultFadeMs);
+  obs_property_list_add_int(fade, obs_module_text("FadeSlow"), 1000);
+  const int32_t current_fade = sd ? sd->options.fade_ms : kDefaultFadeMs;
+  if (current_fade != 0 && current_fade != kDefaultFadeMs && current_fade != 1000) {
+    char label[64];
+    snprintf(label, sizeof(label), "%s (%d ms)", obs_module_text("FadeCustom"), current_fade);
+    obs_property_list_add_int(fade, label, current_fade);
+  }
+
+  obs_property_t *poll = obs_properties_add_list(props, SETTING_POLL_INTERVAL,
+                                                 obs_module_text("PollInterval"),
+                                                 OBS_COMBO_TYPE_LIST,
+                                                 OBS_COMBO_FORMAT_INT);
+  obs_property_list_add_int(poll, obs_module_text("PollFast"), 100);
+  obs_property_list_add_int(poll, obs_module_text("PollNormal"), kDefaultPollMs);
+  obs_property_list_add_int(poll, obs_module_text("PollEconomical"), 500);
+  const int32_t current_poll = sd ? sd->poll_interval : kDefaultPollMs;
+  if (current_poll != 100 && current_poll != kDefaultPollMs && current_poll != 500) {
+    char label[64];
+    snprintf(label, sizeof(label), "%s (%d ms)", obs_module_text("PollCustom"), current_poll);
+    obs_property_list_add_int(poll, label, current_poll);
+  }
+
   obs_properties_add_bool(props, SETTING_SHOW_ARTWORK, obs_module_text("ShowArtwork"));
   obs_properties_add_bool(props, SETTING_SHOW_ALBUM, obs_module_text("ShowAlbum"));
   obs_properties_add_bool(props, SETTING_SHOW_SOURCE, obs_module_text("ShowSource"));
   obs_properties_add_bool(props, SETTING_SHOW_STATUS, obs_module_text("ShowStatus"));
   obs_properties_add_bool(props, SETTING_SHOW_PROGRESS, obs_module_text("ShowProgress"));
 
-  if (data) {
-    SourceData *sd = static_cast<SourceData *>(data);
-    if (sd->service)
-      obs_properties_add_text(props, "backend_info", sd->service->backend_name(), OBS_TEXT_INFO);
-  }
+  if (sd && sd->service)
+    obs_properties_add_text(props, "backend_info", sd->service->backend_name(), OBS_TEXT_INFO);
   return props;
 }
 
@@ -512,15 +718,13 @@ void video_render(void *data, gs_effect_t *effect)
 uint32_t get_width(void *data)
 {
   SourceData *sd = static_cast<SourceData *>(data);
-  const uint32_t width = sd->browser ? obs_source_get_width(sd->browser) : 0;
-  return width ? width : 1920;
+  return sd && sd->width > 0 ? static_cast<uint32_t>(sd->width) : 640;
 }
 
 uint32_t get_height(void *data)
 {
   SourceData *sd = static_cast<SourceData *>(data);
-  const uint32_t height = sd->browser ? obs_source_get_height(sd->browser) : 0;
-  return height ? height : 1080;
+  return sd && sd->height > 0 ? static_cast<uint32_t>(sd->height) : 180;
 }
 
 struct SourceInfo {

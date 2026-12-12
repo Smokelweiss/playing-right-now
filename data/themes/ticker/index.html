@@ -4,37 +4,54 @@
 <meta charset="utf-8">
 <title>Playing Right Now — Ticker</title>
 <style>
+  :root {
+    --fade: 400ms;
+  }
+
   html, body {
     margin: 0;
+    width: 100%;
     height: 100%;
     background: transparent;
     overflow: hidden;
     font-family: "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif;
   }
-  .bar {
+
+  /* The page is the source box, so the bar is centered vertically and scrolls
+     with the scene item; it is not a screen-wide overlay. */
+  .stage {
     position: fixed;
-    left: 0;
-    right: 0;
-    bottom: 0;
-    height: clamp(44px, 5vh, 64px);
+    inset: 0;
     display: flex;
     align-items: center;
+    justify-content: center;
+    padding: clamp(4px, 4vh, 16px);
+    box-sizing: border-box;
+  }
+
+  .bar {
+    width: 100%;
+    height: clamp(40px, 72vh, 64px);
+    display: flex;
+    align-items: center;
+    border-radius: clamp(6px, 4vh, 14px);
     background: linear-gradient(90deg, rgba(8, 10, 16, .94), rgba(8, 10, 16, .82));
-    border-top: 2px solid rgba(103, 232, 249, .65);
+    border: 1px solid rgba(103, 232, 249, .55);
     overflow: hidden;
     opacity: 0;
-    transition: opacity .35s ease;
+    transform: translateY(clamp(4px, 3vh, 10px));
+    transition: opacity var(--fade) ease, transform var(--fade) ease;
   }
-  .bar.on { opacity: 1; }
+  .bar.on { opacity: 1; transform: none; }
   .tag {
     flex: 0 0 auto;
-    padding: 0 clamp(12px, 1.2vw, 22px);
+    padding: 0 clamp(10px, 4vh, 22px);
     height: 100%;
     display: flex;
     align-items: center;
     color: #0b1220;
     background: linear-gradient(90deg, #67e8f9, #a78bfa);
-    font-size: clamp(11px, .9vw, 15px);
+    font-size: clamp(9px, 7vh, 15px);
     font-weight: 800;
     letter-spacing: .16em;
     text-transform: uppercase;
@@ -54,17 +71,17 @@
     transform: translate(0, -50%);
     white-space: nowrap;
     color: #f8fafc;
-    font-size: clamp(16px, 1.35vw, 26px);
+    font-size: clamp(13px, 13vh, 28px);
     font-weight: 600;
   }
   .track .artist { color: #a5f3fc; }
   .track .sep { color: #64748b; margin: 0 .5em; }
   @keyframes scroll {
-    from { transform: translate(var(--start, 100vw), -50%); }
+    from { transform: translate(var(--start, 100%), -50%); }
     to   { transform: translate(var(--end, -100%), -50%); }
   }
   .track.scrolling { animation: scroll var(--duration, 14s) linear infinite; }
-  .eq { display: inline-flex; align-items: flex-end; gap: 2px; height: 14px; margin-right: 10px; }
+  .eq { display: inline-flex; align-items: flex-end; gap: 2px; height: 1.1em; margin-right: 10px; }
   .eq i { width: 3px; height: 100%; background: #67e8f9; border-radius: 2px;
     transform-origin: bottom; animation: bounce 1s ease-in-out infinite; }
   .eq i:nth-child(2) { animation-delay: -.6s; background: #a78bfa; }
@@ -75,11 +92,13 @@
 </style>
 </head>
 <body>
-<div class="bar" id="bar">
-  <div class="tag" id="tag">Now playing</div>
-  <div class="viewport" id="viewport">
-    <div class="track" id="track">
-      <span class="eq"><i></i><i></i><i></i></span><span id="label"></span>
+<div class="stage">
+  <div class="bar" id="bar">
+    <div class="tag" id="tag">Now playing</div>
+    <div class="viewport" id="viewport">
+      <div class="track" id="track">
+        <span class="eq"><i></i><i></i><i></i></span><span id="label"></span>
+      </div>
     </div>
   </div>
 </div>
@@ -91,6 +110,14 @@
   var label = document.getElementById("label");
   var viewport = document.getElementById("viewport");
   var tag = document.getElementById("tag");
+  var lastData = null;
+  var lastUpdateAt = 0;
+
+  function applyFade(options) {
+    var ms = Number(options && options.fadeMs);
+    if (!isFinite(ms) || ms < 0) ms = 400;
+    document.documentElement.style.setProperty("--fade", ms + "ms");
+  }
 
   function rebuild(data) {
     var options = data.options || {};
@@ -108,7 +135,7 @@
     var t = document.createElement("span");
     t.textContent = data.title || "";
     label.appendChild(t);
-    if (options.source && data.appName) {
+    if (options.source !== false && data.appName) {
       var app = document.createElement("span");
       app.className = "sep";
       app.textContent = "\u00b7 " + String(data.appName).replace(/\.exe$/i, "");
@@ -132,19 +159,32 @@
   function onUpdate(event) {
     var d = event.detail || {};
     lastData = d;
+    lastUpdateAt = Date.now();
+    applyFade(d.options || {});
     rebuild(d);
     bar.classList.toggle("paused", d.playing !== true);
     bar.classList.add("on");
   }
-  function onClear() { bar.classList.remove("on"); }
+
+  function onClear() {
+    lastData = null;
+    lastUpdateAt = 0;
+    bar.classList.remove("on");
+  }
+
+  // Staleness watchdog: without a fresh update the bar must not stay on stream.
+  setInterval(function () {
+    if (lastUpdateAt && Date.now() - lastUpdateAt > 6000) {
+      lastUpdateAt = 0;
+      bar.classList.remove("on");
+    }
+  }, 1500);
 
   window.addEventListener("obsNowPlayingUpdate", onUpdate);
   window.addEventListener("obsNowPlayingClear", onClear);
   window.addEventListener("resize", function () {
-    if (bar.classList.contains("on")) rebuild(lastData || {});
+    if (bar.classList.contains("on") && lastData) rebuild(lastData);
   });
-
-  var lastData = null;
 })();
 </script>
 </body>

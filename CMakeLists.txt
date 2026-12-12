@@ -47,6 +47,7 @@ add_library(prn-core STATIC
   src/core/nowplaying_state.cpp
   src/core/selector.cpp
   src/core/filter.cpp
+  src/core/music_filter.cpp
   src/core/json_lite.cpp
   src/core/http_client.cpp
   src/core/adapters.cpp

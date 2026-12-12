@@ -52,9 +52,10 @@ Conditional:
 | `album` | string | Album is known and `options.album` is true. |
 | `artwork` | string | Artwork is known and `options.artwork` is true. |
 
-`options` shape: `{ artwork, album, source, status, progress }` — all booleans.
-The plugin omits fields that are switched off, but themes should still respect
-`options` when deciding layout.
+`options` shape: `{ artwork, album, source, status, progress, fadeMs }`.
+The five visibility fields are booleans; `fadeMs` is the theme's hide-fade
+duration in milliseconds (0 = instant). The plugin omits fields that are
+switched off, but themes should still respect `options` when deciding layout.
 
 `artwork` can be any value usable as an `<img src>`: a `data:` URI on Windows and
 macOS, or a `file://`/`http(s)` URL on Linux where MPRIS players publish art
@@ -76,3 +77,9 @@ fixed boxes.
 not sent while nothing plays. The browser source may be reloaded by OBS when it
 becomes active again; the plugin stores the last payload and re-publishes it on
 activation, so themes do not need to cache state across reloads.
+
+While media plays the plugin re-sends the payload every two seconds even if
+nothing changed. Themes use that heartbeat as a staleness watchdog: if no
+update arrives for ~6 s, the card must hide itself, because a missed clear
+must never leave a stale widget on stream. The hide transition uses
+`options.fadeMs`.
