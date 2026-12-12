@@ -95,7 +95,7 @@ target_include_directories(prn-core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_compile_definitions(prn-core PUBLIC "PRN_VERSION=\"${_version}\"")
 if(WIN32)
   target_compile_options(prn-core PUBLIC /utf-8)
-  target_link_libraries(prn-core PUBLIC winhttp)
+  target_link_libraries(prn-core PUBLIC winhttp ws2_32)
 endif()
 
 

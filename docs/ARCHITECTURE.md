@@ -156,18 +156,24 @@ page URL, so browser sessions are the only ambiguous class:
 - The lookup is the only outbound network request in the music filter. It
   sends the track title/artist to YouTube and no cookies, account data or
   browsing history. Extension sessions that report the page host/category are
-  classified locally without a request. The request honours the system proxy;
-  if it fails before reaching the server it is retried once over a direct
-  connection, because automatic proxy discovery is the usual reason a request
-  that works from a standalone process times out inside a host process. The
-  failure log names the HTTP step, the WinHttp error and the time spent.
+  classified locally without a request. On Windows the request tries a local
+  SOCKS5 proxy first when one answers on loopback (NymVPN's geo-exclusion
+  proxy on 1081, Tor on 9050, otherwise 1080), through a short-lived CONNECT
+  relay because WinHTTP cannot speak SOCKS5. This keeps lookups working when
+  a VPN split tunnel excludes the process and takes its route to YouTube away,
+  while the VPN's own proxy stays reachable over loopback. Without such a
+  proxy, or when it fails, the request honours the system proxy and is then
+  retried once over a direct connection, because automatic proxy discovery is
+  the usual reason a request that works from a standalone process times out
+  inside a host process. The failure log names the HTTP step, the WinHttp error
+  and the time spent.
 - On Windows the lookup normally runs in a bundled helper process
   (`playing-right-now-lookup.exe`, installed next to the plugin), not inside
-  OBS. VPN split tunnels keep applications off the tunnel by image path; a
-  streamer typically excludes `obs64.exe` so the stream stays direct, and that
-  exclusion also removes the DNS and route the browser uses for YouTube. The
-  helper has its own image path, so it stays on the tunnel. The plugin writes
-  the title and artist to the helper's stdin, reads one verdict line
+  OBS. VPN split tunnels exclude applications by image path and mark the
+  processes they start as excluded too, so a streamer who excludes
+  `obs64.exe` also excludes a helper started by OBS; the loopback SOCKS5
+  relay above is what keeps that helper online. The plugin writes the title
+  and artist to the helper's stdin, reads one verdict line
   (`music`/`not-music`/`unknown`) and one optional diagnostic line, and falls
   back to the in-process lookup when the helper is missing or answers nothing.
   The helper never delegates again, so there is no process chain.
@@ -213,7 +219,7 @@ opened and no data leaves the machine. See `extension/README.md`.
 ## Dependencies
 
 - libobs (headers + import library) only.
-- Windows SDK (`winhttp`, `windowsapp`, `ole32`, `oleaut32`, `uuid`).
+- Windows SDK (`winhttp`, `ws2_32`, `windowsapp`, `ole32`, `oleaut32`, `uuid`).
 - Linux: GIO (`gio-2.0`, GDBus), pulled through pkg-config.
 - macOS: Foundation / CoreAudio / AudioToolbox frameworks.
 - No Qt, no obs-frontend-api, no JSON library, no HTTP library.
