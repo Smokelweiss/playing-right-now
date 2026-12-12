@@ -129,3 +129,35 @@ PRN_TEST(selector_lower_score_never_switches)
   PRN_CHECK(selector.current_source() == "a");
 }
 
+PRN_TEST(selector_paused_source_does_not_keep_overlay_forever)
+{
+  prn::Selector selector;
+  selector.update({make("a", prn::PlaybackStatus::Playing, 40, 100)}, 100);
+
+  auto paused = std::vector<prn::NowPlayingState>{make("a", prn::PlaybackStatus::Paused, 0, 100)};
+  const auto kept = selector.update(paused, 4900);
+  PRN_CHECK(!kept.cleared);
+
+  const auto cleared = selector.update(paused, 5100);
+  PRN_CHECK(cleared.cleared);
+  PRN_CHECK(selector.current_source().empty());
+}
+
+PRN_TEST(selector_finished_track_clears_with_stop_grace)
+{
+  prn::Selector selector;
+  auto played = make("a", prn::PlaybackStatus::Playing, 40, 100);
+  played.duration_ms = 200000;
+  played.position_ms = 100;
+  selector.update({played}, 100);
+
+  auto ended = make("a", prn::PlaybackStatus::Paused, 0, 100);
+  ended.duration_ms = 200000;
+  ended.position_ms = 200000;
+
+  const auto kept = selector.update({ended}, 2900);
+  PRN_CHECK(!kept.cleared);
+  const auto cleared = selector.update({ended}, 3200);
+  PRN_CHECK(cleared.cleared);
+}
+
