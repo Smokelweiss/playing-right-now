@@ -132,18 +132,26 @@ Implementation: `src/core/filter.cpp`, unit tested.
 `content=music` (the default) keeps the overlay to music. SMTC/MPRIS give no
 page URL, so browser sessions are the only ambiguous class:
 
-- Non-browser apps (Spotify, VLC, foobar2000, …) always count.
+- Non-browser apps (Spotify, VLC, foobar2000, …) count unless Windows reports
+  their stream as `video`/`image`.
 - An extension session carries the page hostname (`web_host`) and, when the
   site publishes one, the page category. Music services
   (`music.youtube.com`, `open.spotify.com`, SoundCloud, …) count.
 - Otherwise the category decides: YouTube's page metadata carries `Music`,
   `Education`, `Entertainment`, … in English regardless of the UI language,
   so music on plain `youtube.com` counts and everything else does not.
-- With no category and no known host, a browser session counts when album
-  metadata is present or the track is shorter than the configured limit
-  (`music_max_minutes`, default 10 minutes). Windows gives the plugin only the
-  title, channel, album and duration, so length is the one browser-provided
-  signal that separates a song from an ordinary video.
+- Without a category (or without any page URL at all, the usual
+  Firefox/LibreWolf case), a plain `youtube.com` session is looked up on
+  YouTube: the plugin searches youtube.com by the playing title, verifies the
+  result by duration, then reads the YouTube Music player response
+  (`musicVideoType`: `ATV`, `OMV` and `UGC` are music, podcast episodes are
+  not). Album metadata marks web music services directly. A failed or
+  inconclusive lookup hides the track rather than guessing; results are cached
+  per track. Unknown non-YouTube hosts without a category are not music.
+- The lookup is the only outbound network request in the music filter. It
+  sends the track title/artist to YouTube and no cookies, account data or
+  browsing history. Extension sessions that report the page host/category are
+  classified locally without a request.
 - Mozilla-derived browsers (Firefox, LibreWolf, Waterfox) register opaque
   AUMIDs instead of names; they are recognized explicitly, otherwise an
   "unknown app" would be treated as a music player and let every video through.
@@ -158,9 +166,9 @@ unit tested.
 ## Overlay options
 
 Source properties: theme (dropdown filled from `data/themes`), widget size,
-content (music/all), browser track length limit, app preset, refresh rate,
-hide animation, show artwork, show album, show source app, show status, show
-progress. There are no free-text fields. Options are re-read on `update()` and the next payload is re-published
+content (music/all), app preset, refresh rate, hide animation, show artwork,
+show album, show source app, show status, show progress. There are no free-text
+fields. Options are re-read on `update()` and the next payload is re-published
 (`republish` flag), so toggling does not require the player to change track.
 
 The private browser is fixed to the widget size (`480×120`, `640×180`,

@@ -29,10 +29,13 @@ bool starts_with_ci(const std::string &text, const std::string &prefix)
 bool parse_http_url(const std::string &url, HttpUrl &out)
 {
   const std::string http_prefix = "http://";
-  if (!starts_with_ci(url, http_prefix))
+  const std::string https_prefix = "https://";
+  const bool secure = starts_with_ci(url, https_prefix);
+  const std::size_t prefix_size = secure ? https_prefix.size() : http_prefix.size();
+  if (!secure && !starts_with_ci(url, http_prefix))
     return false;
 
-  std::string rest = url.substr(http_prefix.size());
+  std::string rest = url.substr(prefix_size);
   std::string authority = rest;
   std::string path = "/";
   const size_t slash = rest.find('/');
@@ -42,6 +45,9 @@ bool parse_http_url(const std::string &url, HttpUrl &out)
   }
 
   HttpUrl parsed;
+  parsed.secure = secure;
+  if (secure)
+    parsed.port = 443;
   parsed.path = path.empty() ? "/" : path;
 
   // userinfo: everything before the last '@' in the authority.

@@ -14,6 +14,7 @@
 #include "core/nowplaying_state.hpp"
 #include "core/selector.hpp"
 #include "core/version.hpp"
+#include "core/youtube_music.hpp"
 #include "platform_interface.hpp"
 
 #include <chrono>
@@ -31,7 +32,7 @@ int64_t now_ms()
   return duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
 }
 
-void print_state(const prn::NowPlayingState &st)
+void print_state(const prn::NowPlayingState &st, prn::YoutubeMusicLookup &lookup)
 {
   if (!st.valid) {
     std::printf("(no active source)\n");
@@ -44,9 +45,22 @@ void print_state(const prn::NowPlayingState &st)
   std::printf("  [%lld/%lld ms]", static_cast<long long>(st.position_ms), static_cast<long long>(st.duration_ms));
   if (!st.artwork_uri.empty())
     std::printf("  [art %dx%d]", st.artwork_width, st.artwork_height);
-  std::printf("  [app \"%s\" host \"%s\" type \"%s\" music %s]", st.app_id.c_str(),
+  prn::MusicVerdict verdict = prn::classify_music(st);
+  const char *lookup_note = "";
+  if (verdict == prn::MusicVerdict::NeedsLookup) {
+    const prn::LookupOutcome outcome =
+        lookup.lookup_music(st.title, st.artist, st.duration_ms);
+    if (outcome == prn::LookupOutcome::Music)
+      verdict = prn::MusicVerdict::Music;
+    else {
+      verdict = prn::MusicVerdict::NotMusic;
+      if (outcome == prn::LookupOutcome::Unknown)
+        lookup_note = " (lookup failed)";
+    }
+  }
+  std::printf("  [app \"%s\" host \"%s\" type \"%s\" music %s%s]", st.app_id.c_str(),
               st.web_host.c_str(), st.media_type.c_str(),
-              prn::looks_like_music(st) ? "yes" : "no");
+              verdict == prn::MusicVerdict::Music ? "yes" : "no", lookup_note);
   std::printf("\n");
 }
 
@@ -86,6 +100,7 @@ int main(int argc, char **argv)
   }
 
   prn::Selector selector;
+  prn::YoutubeMusicLookup lookup;
   do {
     const auto candidates = service->poll(now_ms());
     const auto decision = selector.update(candidates, now_ms());
@@ -93,7 +108,7 @@ int main(int argc, char **argv)
     for (const auto &c : candidates)
       if (c.valid && c.source_id == selector.current_source())
         current = &c;
-    print_state(current ? *current : prn::NowPlayingState{});
+    print_state(current ? *current : prn::NowPlayingState{}, lookup);
     if (decision.changed)
       std::fflush(stdout);
     if (once)

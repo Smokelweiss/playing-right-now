@@ -1,7 +1,7 @@
 # Playing Right Now
 
 Native OBS Studio plugin that shows what is playing **right now** — automatically.
-No player selection, no API keys, no external service, no network traffic.
+No player selection, no API keys, no accounts, no telemetry.
 
 The plugin detects the media session of the operating system, renders a
 transparent overlay from an HTML theme and exposes the track metadata to that
@@ -90,9 +90,14 @@ Bundled themes:
 ## Privacy
 
 The plugin reads local platform APIs and localhost player web interfaces. It
-does not open network connections to the internet, does not collect analytics
-and does not download anything automatically. The optional browser extension
-talks to a local native host over stdin/stdout only.
+does not collect analytics and does not download anything automatically.
+When a browser session carries no page URL or category (the usual
+Firefox/LibreWolf case) and the overlay is set to music only, the plugin asks
+YouTube whether the playing video is music: it sends the track title (and
+artist or channel, when present) to `youtube.com/youtubei`, and no cookies,
+account data or browsing history are involved. The optional browser extension
+talks to a local native host over stdin/stdout only; when it reports the page
+category no network request is made.
 
 ## Documentation
 

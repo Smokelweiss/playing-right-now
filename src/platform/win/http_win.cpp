@@ -3,14 +3,18 @@
  * Copyright (C) 2026 Smokelweiss
  * SPDX-License-Identifier: GPL-3.0-or-later
  *
- * WinHTTP implementation of the local HTTP client. WinHTTP is part of the
- * operating system, so the adapters add no third-party dependency.
+ * WinHTTP implementation of the HTTP client. WinHTTP is part of the operating
+ * system, so the adapters add no third-party dependency.
  */
 #include "core/http_client.hpp"
 
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include <Windows.h>
 #include <winhttp.h>
 
+#include <algorithm>
 #include <cstdlib>
 #include <string>
 
@@ -42,25 +46,43 @@ std::wstring widen(const std::string &text)
   return out;
 }
 
-} // namespace
-
-HttpResult http_get(const std::string &url, int timeout_ms)
+HttpResult send_request(const std::string &method, const std::string &url,
+                        const std::string &body, int timeout_ms,
+                        std::size_t max_body_bytes,
+                        const std::atomic<bool> *cancel)
 {
   HttpResult result;
   HttpUrl parsed;
   if (!parse_http_url(url, parsed))
     return result;
+  if (cancel && cancel->load())
+    return result;
   if (timeout_ms <= 0)
     timeout_ms = 400;
 
+  // WinHTTP applies each timeout independently, so four equal values would
+  // allow a single request to take four times longer than intended. Give DNS
+  // and the handshake less time than the body transfer.
+  constexpr int kConnectMs = 800;
+  constexpr int kSendMs = 1200;
+  constexpr int kReceiveMs = 1200;
+
   Handle session;
-  session.value = WinHttpOpen(L"PlayingRightNow/1.0",
-                              WINHTTP_ACCESS_TYPE_NO_PROXY, WINHTTP_NO_PROXY_NAME,
-                              WINHTTP_NO_PROXY_BYPASS, 0);
+  // Localhost player adapters must never go through a system proxy. The
+  // YouTube lookup, however, should honour the user's proxy configuration.
+  const DWORD access_type = parsed.secure ? WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY
+                                          : WINHTTP_ACCESS_TYPE_NO_PROXY;
+  session.value = WinHttpOpen(L"PlayingRightNow/1.0", access_type,
+                              WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
   if (!session.value)
     return result;
+  WinHttpSetTimeouts(session.value, kConnectMs,
+                     std::min(timeout_ms, kConnectMs),
+                     std::min(timeout_ms, kSendMs),
+                     std::min(timeout_ms, kReceiveMs));
 
-  WinHttpSetTimeouts(session.value, timeout_ms, timeout_ms, timeout_ms, timeout_ms);
+  if (cancel && cancel->load())
+    return result;
 
   Handle connection;
   connection.value = WinHttpConnect(session.value, widen(parsed.host).c_str(),
@@ -68,11 +90,15 @@ HttpResult http_get(const std::string &url, int timeout_ms)
   if (!connection.value)
     return result;
 
+  if (cancel && cancel->load())
+    return result;
+
+  const DWORD flags = parsed.secure ? WINHTTP_FLAG_SECURE : 0;
   Handle request;
-  request.value = WinHttpOpenRequest(connection.value, L"GET",
+  request.value = WinHttpOpenRequest(connection.value, widen(method).c_str(),
                                      widen(parsed.path).c_str(), nullptr,
                                      WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
-                                     0);
+                                     flags);
   if (!request.value)
     return result;
 
@@ -85,11 +111,25 @@ HttpResult http_get(const std::string &url, int timeout_ms)
   WinHttpAddRequestHeaders(request.value, L"Connection: close",
                            static_cast<DWORD>(-1L),
                            WINHTTP_ADDREQ_FLAG_ADD | WINHTTP_ADDREQ_FLAG_REPLACE);
+  if (!body.empty()) {
+    WinHttpAddRequestHeaders(request.value,
+                             L"Content-Type: application/json; charset=utf-8",
+                             static_cast<DWORD>(-1L),
+                             WINHTTP_ADDREQ_FLAG_ADD | WINHTTP_ADDREQ_FLAG_REPLACE);
+  }
 
-  if (!WinHttpSendRequest(request.value, WINHTTP_NO_ADDITIONAL_HEADERS, 0,
-                          WINHTTP_NO_REQUEST_DATA, 0, 0, 0))
+  const DWORD body_size = static_cast<DWORD>(body.size());
+  if (cancel && cancel->load())
+    return result;
+  if (!WinHttpSendRequest(
+          request.value, WINHTTP_NO_ADDITIONAL_HEADERS, 0,
+          body.empty() ? WINHTTP_NO_REQUEST_DATA
+                       : const_cast<char *>(body.data()),
+          body_size, body_size, 0))
     return result;
 
+  if (cancel && cancel->load())
+    return result;
   if (!WinHttpReceiveResponse(request.value, nullptr))
     return result;
 
@@ -102,26 +142,49 @@ HttpResult http_get(const std::string &url, int timeout_ms)
     return result;
   result.status = static_cast<int>(status);
 
-  while (true) {
+  // A hostile or buggy server must not be able to exhaust memory. A caller
+  // that only needs the first part of a large answer can set a lower limit and
+  // the connection is closed as soon as it is reached.
+  constexpr std::size_t kMaxBody = 4u * 1024u * 1024u;
+  const std::size_t cap =
+      max_body_bytes == 0 ? kMaxBody : std::min(max_body_bytes, kMaxBody);
+  while (result.body.size() < cap) {
+    if (cancel && cancel->load())
+      break;
     DWORD available = 0;
     if (!WinHttpQueryDataAvailable(request.value, &available))
       break;
     if (available == 0)
       break;
-    // A hostile or buggy local server must not be able to exhaust memory.
-    constexpr DWORD kMaxBody = 4u * 1024u * 1024u;
-    if (available > kMaxBody || result.body.size() + available > kMaxBody)
-      break;
+    const std::size_t want =
+        std::min<std::size_t>(available, cap - result.body.size());
 
-    std::string chunk(available, '\0');
+    std::string chunk(want, '\0');
     DWORD read = 0;
-    if (!WinHttpReadData(request.value, chunk.data(), available, &read))
+    if (!WinHttpReadData(request.value, chunk.data(),
+                         static_cast<DWORD>(want), &read))
+      break;
+    if (read == 0)
       break;
     chunk.resize(read);
     result.body += chunk;
   }
 
   return result;
+}
+
+} // namespace
+
+HttpResult http_get(const std::string &url, int timeout_ms)
+{
+  return send_request("GET", url, {}, timeout_ms, 0, nullptr);
+}
+
+HttpResult http_post_json(const std::string &url, const std::string &body,
+                          int timeout_ms, std::size_t max_body_bytes,
+                          const std::atomic<bool> *cancel)
+{
+  return send_request("POST", url, body, timeout_ms, max_body_bytes, cancel);
 }
 
 } // namespace prn

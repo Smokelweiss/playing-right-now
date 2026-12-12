@@ -111,8 +111,9 @@ outside the browser; `data:`, `http(s):` and `file:` URLs are kept.
 The page category comes from the site's own metadata (YouTube publishes
 `Music`, `Education`, … in English regardless of the UI language). It is the
 most precise signal for music played on plain `youtube.com`, where the
-hostname alone looks like a video site. Without the extension the plugin
-falls back to the album and track length.
+hostname alone looks like a video site. Without the extension the plugin asks
+YouTube whether the video is music (see the music filter in
+[ARCHITECTURE.md](../docs/ARCHITECTURE.md)).
 
 ## Troubleshooting
 

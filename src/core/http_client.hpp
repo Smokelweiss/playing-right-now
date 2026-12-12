@@ -3,11 +3,14 @@
  * Copyright (C) 2026 Smokelweiss
  * SPDX-License-Identifier: GPL-3.0-or-later
  *
- * Minimal HTTP/1.1 GET client used by the player web-interface adapters.
- * Only plain http:// is supported: every adapter endpoint is on localhost.
+ * Minimal HTTP/1.1 client used by the player web-interface adapters and the
+ * optional YouTube music lookup. Player adapters are on localhost; the lookup
+ * uses https://www.youtube.com (WinHTTP on Windows, plain sockets elsewhere).
  */
 #pragma once
 
+#include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <string>
 
@@ -16,6 +19,7 @@ namespace prn {
 struct HttpUrl {
   std::string host;
   std::uint16_t port{80};
+  bool secure{false};
   std::string path{"/"}; // includes the query string
   std::string user;
   std::string password;
@@ -35,6 +39,15 @@ struct HttpResult {
 // thread; adapters have short timeouts so a hung player cannot stall the
 // overlay for long.
 HttpResult http_get(const std::string &url, int timeout_ms);
+
+// Blocking POST with a JSON body. `max_body_bytes` stops reading once the
+// response exceeds that many bytes; YouTube search answers are over a megabyte
+// but the first results fit in a small prefix, so the caller can abort early.
+// `cancel` (optional) is polled between network operations so the worker can
+// abandon a lookup when OBS shuts the source down.
+HttpResult http_post_json(const std::string &url, const std::string &body,
+                          int timeout_ms, std::size_t max_body_bytes = 0,
+                          const std::atomic<bool> *cancel = nullptr);
 
 std::string base64_encode(const std::string &value);
 

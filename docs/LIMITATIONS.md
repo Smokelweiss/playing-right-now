@@ -17,7 +17,16 @@
 - Playback is display-only. There is no transport control, no seek, no volume.
 - Audio fingerprinting is not part of v1. (Future opt-in would use
   Chromaprint + AcoustID with the user's own key, non-commercial only.)
-- No telemetry, no crash reporting, no network calls to the internet.
+- No telemetry, no crash reporting. The only outbound request is the optional
+  YouTube music check: when a browser session exposes no page category and the
+  overlay is set to music only, the track title/artist is sent to
+  `youtube.com/youtubei` to read the video's music type. No cookies or account
+  data are involved (see Privacy in the README).
+- Music-only classification of such a session needs HTTPS. Windows uses the
+  built-in WinHTTP client; Linux and macOS builds have no TLS client, so those
+  ambiguous browser tracks are hidden rather than guessed. Web music services
+  that publish an album (YouTube Music, Spotify Web) still count without a
+  request, and the browser extension supplies the page category directly.
 
 ## Windows
 

@@ -97,7 +97,7 @@ std::string page_category(const NowPlayingState &state)
 
 } // namespace
 
-bool looks_like_music(const NowPlayingState &state, int64_t browser_max_ms)
+MusicVerdict classify_music(const NowPlayingState &state)
 {
   const std::string app =
       lower_ascii(state.app_name + " " + state.app_id + " " + state.source_id);
@@ -106,32 +106,39 @@ bool looks_like_music(const NowPlayingState &state, int64_t browser_max_ms)
   if (!is_browser(app)) {
     // Windows already classifies what a desktop player streams. A player
     // showing a movie or a still image is not music; everything else is.
-    return media_type != "video" && media_type != "image";
+    return media_type == "video" || media_type == "image"
+               ? MusicVerdict::NotMusic
+               : MusicVerdict::Music;
   }
 
   const std::string host = page_host(state);
   const std::string category = page_category(state);
   if (!host.empty()) {
     if (music_host(host))
-      return true;
+      return MusicVerdict::Music;
     // YouTube puts the video category into the page metadata ("Music",
     // "Education", "Entertainment", …) in English regardless of the UI
     // language. Music watched on plain youtube.com carries "Music" even
     // though the host itself is not music.youtube.com, so the category beats
     // the generic "video site" and "unknown page" verdicts.
     if (!category.empty())
-      return category == "music";
+      return category == "music" ? MusicVerdict::Music : MusicVerdict::NotMusic;
+    // Plain youtube.com without a category: only YouTube knows whether the
+    // video is music, so ask it instead of guessing.
+    if (host_is(host, "youtube.com") || host_is(host, "youtu.be"))
+      return MusicVerdict::NeedsLookup;
     // A random page that happens to play audio is not evidence of music.
-    return false;
+    return MusicVerdict::NotMusic;
   }
 
-  // Browser session without a page URL (the extension is not installed or the
-  // page publishes no category). Album metadata identifies web music services
-  // (Spotify Web, YouTube Music); otherwise the track length is the only
-  // browser-provided signal that separates a song from an ordinary video.
+  // Browser session without a page URL (the usual Firefox/LibreWolf case).
+  // Web music services publish an album; everything else, including plain
+  // youtube.com, has to be checked against YouTube's own music metadata.
   if (!state.album.empty())
-    return true;
-  return state.duration_ms > 0 && state.duration_ms <= browser_max_ms;
+    return MusicVerdict::Music;
+  if (state.title.empty() && state.artist.empty())
+    return MusicVerdict::NotMusic;
+  return MusicVerdict::NeedsLookup;
 }
 
 } // namespace prn

@@ -41,45 +41,57 @@ if(BUILD_OBS_PLUGIN)
 endif()
 
 # ----------------------------------------------------------------------------
-# prn-core: platform independent state + selector. Unit tested standalone.
+# Platform detection backend and the platform HTTP implementation
+# ----------------------------------------------------------------------------
+set(_platform_sources "")
+set(_http_sources "")
+if(WIN32)
+  set(_http_sources src/platform/win/http_win.cpp)
+  if(ENABLE_WIN_SMTC)
+    set(_platform_sources
+      src/platform/win/smtc_source.cpp
+      src/platform/win/core_audio.cpp
+    )
+  endif()
+elseif(APPLE)
+  set(_http_sources src/platform/posix/http_posix.cpp)
+  set(_platform_sources
+    src/platform/macos/macos_source.cpp
+  )
+elseif(UNIX)
+  set(_http_sources src/platform/posix/http_posix.cpp)
+  find_package(PkgConfig REQUIRED)
+  pkg_check_modules(GIO REQUIRED IMPORTED_TARGET gio-2.0)
+  set(_platform_sources
+    src/platform/linux/mpris_source.cpp
+  )
+endif()
+
+# ----------------------------------------------------------------------------
+# prn-core: platform independent state + selector + the shared HTTP client.
+# The HTTP client has one platform implementation; it lives here because the
+# YouTube lookup (used by the plugin, the CLI and the tests) calls it.
 # ----------------------------------------------------------------------------
 add_library(prn-core STATIC
   src/core/nowplaying_state.cpp
   src/core/selector.cpp
   src/core/filter.cpp
   src/core/music_filter.cpp
+  src/core/youtube_music.cpp
   src/core/json_lite.cpp
   src/core/http_client.cpp
+  ${_http_sources}
   src/core/adapters.cpp
   src/core/extension_state.cpp
   src/core/version.cpp
 )
 target_include_directories(prn-core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_compile_definitions(prn-core PUBLIC "PRN_VERSION=\"${_version}\"")
-
-# ----------------------------------------------------------------------------
-# Platform detection backend
-# ----------------------------------------------------------------------------
-set(_platform_sources "")
-if(WIN32 AND ENABLE_WIN_SMTC)
-  set(_platform_sources
-    src/platform/win/smtc_source.cpp
-    src/platform/win/core_audio.cpp
-    src/platform/win/http_win.cpp
-  )
-elseif(APPLE)
-  set(_platform_sources
-    src/platform/macos/macos_source.cpp
-    src/platform/posix/http_posix.cpp
-  )
-elseif(UNIX)
-  find_package(PkgConfig REQUIRED)
-  pkg_check_modules(GIO REQUIRED IMPORTED_TARGET gio-2.0)
-  set(_platform_sources
-    src/platform/linux/mpris_source.cpp
-    src/platform/posix/http_posix.cpp
-  )
+if(WIN32)
+  target_compile_options(prn-core PUBLIC /utf-8)
+  target_link_libraries(prn-core PUBLIC winhttp)
 endif()
+
 
 # ----------------------------------------------------------------------------
 # Plugin module

@@ -4,7 +4,8 @@
 
 An in-app updater would have to:
 
-1. contact the internet (the plugin's privacy promise is "no network traffic");
+1. contact the internet on every launch (the plugin only makes an optional
+   YouTube music-classification request, never a background updater check);
 2. replace a DLL while OBS has it loaded (file locking on Windows);
 3. elevate privileges to write into `C:\ProgramData` (UAC prompt);
 4. trust a downloaded binary without code signing.

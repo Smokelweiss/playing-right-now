@@ -16,6 +16,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cerrno>
 #include <cstdio>
 #include <cstdlib>
@@ -122,11 +123,34 @@ int parse_status(const std::string &response)
 
 } // namespace
 
-HttpResult http_get(const std::string &url, int timeout_ms)
+namespace {
+
+bool send_all(int fd, const char *data, std::size_t size)
+{
+  std::size_t sent = 0;
+  while (sent < size) {
+    const ssize_t n = ::send(fd, data + sent, size - sent, 0);
+    if (n <= 0)
+      return false;
+    sent += static_cast<std::size_t>(n);
+  }
+  return true;
+}
+
+HttpResult send_request(const std::string &method, const std::string &url,
+                        const std::string &body, int timeout_ms,
+                        std::size_t max_body_bytes,
+                        const std::atomic<bool> *cancel)
 {
   HttpResult result;
   HttpUrl parsed;
   if (!parse_http_url(url, parsed))
+    return result;
+  if (cancel && cancel->load())
+    return result;
+  // Plain sockets cannot encrypt traffic; the YouTube music lookup runs on
+  // Windows through WinHTTP. Never send an https request in cleartext.
+  if (parsed.secure)
     return result;
   if (timeout_ms <= 0)
     timeout_ms = 400;
@@ -137,36 +161,62 @@ HttpResult http_get(const std::string &url, int timeout_ms)
   Socket socket(fd);
   set_timeouts(fd, timeout_ms);
 
-  std::string request = "GET " + parsed.path + " HTTP/1.1\r\n";
-  request += "Host: " + parsed.host + "\r\n";
-  request += "User-Agent: PlayingRightNow/1.0\r\n";
-  request += "Accept: application/json\r\n";
-  request += "Connection: close\r\n";
+  std::string head = method + " " + parsed.path + " HTTP/1.1\r\n";
+  head += "Host: " + parsed.host + "\r\n";
+  head += "User-Agent: PlayingRightNow/1.0\r\n";
+  head += "Accept: application/json\r\n";
+  head += "Connection: close\r\n";
+  if (!body.empty()) {
+    head += "Content-Type: application/json; charset=utf-8\r\n";
+    head += "Content-Length: " + std::to_string(body.size()) + "\r\n";
+  }
   if (!parsed.user.empty() || !parsed.password.empty())
-    request += "Authorization: Basic " +
-               base64_encode(parsed.user + ":" + parsed.password) + "\r\n";
-  request += "\r\n";
+    head += "Authorization: Basic " +
+            base64_encode(parsed.user + ":" + parsed.password) + "\r\n";
+  head += "\r\n";
 
-  if (::send(fd, request.data(), request.size(), 0) < 0)
+  if (!send_all(fd, head.data(), head.size()))
+    return result;
+  if (!body.empty() && !send_all(fd, body.data(), body.size()))
     return result;
 
   std::string response;
-  constexpr size_t kMaxBody = 4u * 1024u * 1024u;
+  constexpr std::size_t kHardCap = 4u * 1024u * 1024u;
+  const std::size_t cap =
+      max_body_bytes == 0 ? kHardCap : std::min(max_body_bytes, kHardCap);
   char chunk[4096];
-  while (response.size() < kMaxBody) {
-    const ssize_t n = ::recv(fd, chunk, sizeof(chunk), 0);
+  while (response.size() < cap) {
+    if (cancel && cancel->load())
+      break;
+    const std::size_t want =
+        std::min<std::size_t>(sizeof(chunk), cap - response.size());
+    const ssize_t n = ::recv(fd, chunk, want, 0);
     if (n <= 0)
       break;
-    response.append(chunk, static_cast<size_t>(n));
+    response.append(chunk, static_cast<std::size_t>(n));
   }
 
-  const size_t header_end = response.find("\r\n\r\n");
+  const std::size_t header_end = response.find("\r\n\r\n");
   if (header_end == std::string::npos)
     return result;
 
   result.status = parse_status(response);
   result.body = response.substr(header_end + 4);
   return result;
+}
+
+} // namespace
+
+HttpResult http_get(const std::string &url, int timeout_ms)
+{
+  return send_request("GET", url, {}, timeout_ms, 0, nullptr);
+}
+
+HttpResult http_post_json(const std::string &url, const std::string &body,
+                          int timeout_ms, std::size_t max_body_bytes,
+                          const std::atomic<bool> *cancel)
+{
+  return send_request("POST", url, body, timeout_ms, max_body_bytes, cancel);
 }
 
 } // namespace prn

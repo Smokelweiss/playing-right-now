@@ -6,6 +6,7 @@
 #include "test_framework.hpp"
 
 #include "core/music_filter.hpp"
+#include "core/youtube_music.hpp"
 
 namespace {
 
@@ -25,18 +26,29 @@ prn::NowPlayingState make(prn::SourceKind kind, const char *app_name, const char
 
 PRN_TEST(music_desktop_players_always_count)
 {
-  PRN_CHECK(prn::looks_like_music(make(prn::SourceKind::Smtc, "Spotify.exe", "Spotify.exe")));
-  PRN_CHECK(prn::looks_like_music(make(prn::SourceKind::HttpAdapter, "VLC", "vlc")));
-  PRN_CHECK(prn::looks_like_music(make(prn::SourceKind::Smtc, "foobar2000", "foobar2000.exe")));
+  PRN_CHECK(prn::classify_music(make(prn::SourceKind::Smtc, "Spotify.exe", "Spotify.exe")) ==
+            prn::MusicVerdict::Music);
+  PRN_CHECK(prn::classify_music(make(prn::SourceKind::HttpAdapter, "VLC", "vlc")) ==
+            prn::MusicVerdict::Music);
+  PRN_CHECK(prn::classify_music(make(prn::SourceKind::Smtc, "foobar2000", "foobar2000.exe")) ==
+            prn::MusicVerdict::Music);
 }
 
-PRN_TEST(music_browser_video_without_album_is_rejected)
+PRN_TEST(music_browser_track_needs_youtube_lookup)
 {
-  auto st = make(prn::SourceKind::Smtc, "Chrome", "Chrome");
-  PRN_CHECK(!prn::looks_like_music(st));
+  // Plain Firefox/LibreWolf expose no page URL, so the only way to tell a
+  // youtube.com song from an ordinary video is YouTube's own metadata.
+  auto st = make(prn::SourceKind::Smtc, "LibreWolf", "LibreWolf");
+  PRN_CHECK(prn::classify_music(st) == prn::MusicVerdict::NeedsLookup);
 
   st.album = "Some Album";
-  PRN_CHECK(prn::looks_like_music(st));
+  PRN_CHECK(prn::classify_music(st) == prn::MusicVerdict::Music);
+
+  // A session without any metadata cannot be looked up at all.
+  auto empty = make(prn::SourceKind::Smtc, "Chrome", "Chrome");
+  empty.title.clear();
+  empty.artist.clear();
+  PRN_CHECK(prn::classify_music(empty) == prn::MusicVerdict::NotMusic);
 }
 
 PRN_TEST(music_mozilla_aumids_are_browsers)
@@ -48,45 +60,10 @@ PRN_TEST(music_mozilla_aumids_are_browsers)
                              "308046B0AF4A39CB",
                              "83C1C0F3FA8524B1;PrivateBrowsingAUMID"};
   for (const char *id : ids) {
-    auto video = make(prn::SourceKind::Smtc, id, id);
-    video.duration_ms = 82 * 60 * 1000;
-    PRN_CHECK(!prn::looks_like_music(video));
-
-    auto song = make(prn::SourceKind::Smtc, id, id);
-    song.duration_ms = 4 * 60 * 1000;
-    PRN_CHECK(prn::looks_like_music(song));
+    auto st = make(prn::SourceKind::Smtc, id, id);
+    st.duration_ms = 82 * 60 * 1000;
+    PRN_CHECK(prn::classify_music(st) == prn::MusicVerdict::NeedsLookup);
   }
-}
-
-PRN_TEST(music_browser_track_length_separates_songs_from_videos)
-{
-  auto song = make(prn::SourceKind::Smtc, "Chrome", "Chrome");
-  song.duration_ms = 4 * 60 * 1000;
-  PRN_CHECK(prn::looks_like_music(song));
-
-  auto video = make(prn::SourceKind::Smtc, "Chrome", "Chrome");
-  video.duration_ms = 82 * 60 * 1000;
-  PRN_CHECK(!prn::looks_like_music(video));
-
-  // Live streams and tracks of unknown length have no duration; without page
-  // information there is no proof that they are music.
-  auto live = make(prn::SourceKind::Smtc, "Chrome", "Chrome");
-  PRN_CHECK(!prn::looks_like_music(live));
-
-  // The limit is configurable: a 12-minute mix fits the 15-minute setting.
-  auto mix = make(prn::SourceKind::Smtc, "Chrome", "Chrome");
-  mix.duration_ms = 12 * 60 * 1000;
-  PRN_CHECK(!prn::looks_like_music(mix));
-  PRN_CHECK(prn::looks_like_music(mix, 15 * 60 * 1000));
-}
-
-PRN_TEST(music_album_still_marks_web_music)
-{
-  // Web players publish an album, which beats the length heuristic.
-  auto st = make(prn::SourceKind::Smtc, "Firefox", "Firefox");
-  st.duration_ms = 12 * 60 * 1000;
-  st.album = "Some Album";
-  PRN_CHECK(prn::looks_like_music(st));
 }
 
 PRN_TEST(music_player_video_type_is_rejected)
@@ -95,56 +72,58 @@ PRN_TEST(music_player_video_type_is_rejected)
   // image is not something the overlay should show as music.
   auto movie = make(prn::SourceKind::HttpAdapter, "VLC", "vlc");
   movie.media_type = "video";
-  PRN_CHECK(!prn::looks_like_music(movie));
+  PRN_CHECK(prn::classify_music(movie) == prn::MusicVerdict::NotMusic);
 
   movie.media_type = "image";
-  PRN_CHECK(!prn::looks_like_music(movie));
+  PRN_CHECK(prn::classify_music(movie) == prn::MusicVerdict::NotMusic);
 
   movie.media_type = "music";
-  PRN_CHECK(prn::looks_like_music(movie));
+  PRN_CHECK(prn::classify_music(movie) == prn::MusicVerdict::Music);
 }
 
 PRN_TEST(music_extension_host_classifies_pages)
 {
   auto music = make(prn::SourceKind::Extension, "Chrome", "music.youtube.com");
-  PRN_CHECK(prn::looks_like_music(music));
+  PRN_CHECK(prn::classify_music(music) == prn::MusicVerdict::Music);
 
+  // A plain youtube.com page without a category is delegated to the lookup.
   auto video = make(prn::SourceKind::Extension, "Chrome", "www.youtube.com");
-  PRN_CHECK(!prn::looks_like_music(video));
+  PRN_CHECK(prn::classify_music(video) == prn::MusicVerdict::NeedsLookup);
 
   auto spotify_web = make(prn::SourceKind::Extension, "Firefox", "open.spotify.com");
-  PRN_CHECK(prn::looks_like_music(spotify_web));
+  PRN_CHECK(prn::classify_music(spotify_web) == prn::MusicVerdict::Music);
 
   auto unknown = make(prn::SourceKind::Extension, "Chrome", "news.example.com");
-  PRN_CHECK(!prn::looks_like_music(unknown));
+  PRN_CHECK(prn::classify_music(unknown) == prn::MusicVerdict::NotMusic);
 }
 
 PRN_TEST(music_extension_beats_album_heuristic)
 {
-  // A YouTube video that happens to publish an album must still be a video.
+  // A YouTube video that happens to publish an album must still be checked.
   auto video = make(prn::SourceKind::Extension, "Chrome", "youtube.com");
   video.album = "Not Music";
-  PRN_CHECK(!prn::looks_like_music(video));
+  PRN_CHECK(prn::classify_music(video) == prn::MusicVerdict::NeedsLookup);
 }
 
 PRN_TEST(music_youtube_category_decides)
 {
-  // Music watched on plain youtube.com: the page category is the only signal.
+  // When the extension reports the page category there is no need for a
+  // network round-trip.
   auto song = make(prn::SourceKind::Extension, "Chrome", "www.youtube.com");
   song.genre = "Music";
-  PRN_CHECK(prn::looks_like_music(song));
+  PRN_CHECK(prn::classify_music(song) == prn::MusicVerdict::Music);
 
   auto lower = make(prn::SourceKind::Extension, "Chrome", "youtube.com");
   lower.genre = " music ";
-  PRN_CHECK(prn::looks_like_music(lower));
+  PRN_CHECK(prn::classify_music(lower) == prn::MusicVerdict::Music);
 
   auto tutorial = make(prn::SourceKind::Extension, "Chrome", "youtube.com");
   tutorial.genre = "Education";
-  PRN_CHECK(!prn::looks_like_music(tutorial));
+  PRN_CHECK(prn::classify_music(tutorial) == prn::MusicVerdict::NotMusic);
 
   // An album no longer turns an ordinary YouTube video into music.
   tutorial.album = "Some Album";
-  PRN_CHECK(!prn::looks_like_music(tutorial));
+  PRN_CHECK(prn::classify_music(tutorial) == prn::MusicVerdict::NotMusic);
 }
 
 PRN_TEST(music_category_survives_smtc_merge)
@@ -154,10 +133,73 @@ PRN_TEST(music_category_survives_smtc_merge)
   auto song = make(prn::SourceKind::Smtc, "Chrome", "Chrome");
   song.web_host = "www.youtube.com";
   song.genre = "Music";
-  PRN_CHECK(prn::looks_like_music(song));
+  PRN_CHECK(prn::classify_music(song) == prn::MusicVerdict::Music);
 
   auto video = make(prn::SourceKind::Smtc, "Chrome", "Chrome");
   video.web_host = "youtube.com";
   video.genre = "Gaming";
-  PRN_CHECK(!prn::looks_like_music(video));
+  PRN_CHECK(prn::classify_music(video) == prn::MusicVerdict::NotMusic);
+}
+
+PRN_TEST(youtube_title_normalization_and_duration)
+{
+  PRN_CHECK(prn::normalize_title("  Hallow  Ghost — Dragon Fighter! ") ==
+            "hallow ghost dragon fighter");
+  PRN_CHECK(prn::clock_to_ms("4:12") == 252000);
+  PRN_CHECK(prn::clock_to_ms("1:02:03") == 3723000);
+  PRN_CHECK(prn::clock_to_ms("no duration") == 0);
+}
+
+PRN_TEST(youtube_search_results_match_by_title_and_length)
+{
+  // A trimmed search answer in the shape YouTube returns (spaces after colons,
+  // a Short before the regular videos and a trailing unrelated result).
+  const std::string json = R"({"contents":{"reelPlayerOverlayRenderer":{"videoId":"short1"}},"videoRenderer": {"videoId": "abc123", "thumbnail": {"thumbnails": []}, "title": {"runs": [{"text": "Hallow Ghost - Dragon Fighter", "navigationEndpoint": {"clickTrackingParams": "x"}}]}, "longBylineText": {"runs": [{"text": "Psychedelyck Wyzard", "navigationEndpoint": {}}]}, "lengthText": {"accessibility": {"accessibilityData": {"label": "4 minutes 12 seconds"}}, "simpleText": "4:12"}, "videoId": "abc123"}, "videoRenderer": {"videoId": "other9", "title": {"runs": [{"text": "Completely different"}]}, "longBylineText": {"runs": [{"text": "Someone"}]}, "lengthText": {"simpleText": "4:13"}}})";
+
+  const auto items = prn::parse_search_results(json);
+  PRN_CHECK(items.size() == 2);
+  PRN_CHECK(items[0].video_id == "abc123");
+  PRN_CHECK(items[0].title == "Hallow Ghost - Dragon Fighter");
+  PRN_CHECK(items[0].channel == "Psychedelyck Wyzard");
+  PRN_CHECK(items[0].length_ms == 252000);
+  PRN_CHECK(items[1].video_id == "other9");
+
+  const auto *match =
+      prn::best_search_match(items, "Hallow Ghost - Dragon Fighter", "", 252621);
+  PRN_CHECK(match != nullptr && match->video_id == "abc123");
+
+  // A different length means a different upload; nothing is guessed.
+  PRN_CHECK(prn::best_search_match(items, "Hallow Ghost - Dragon Fighter", "",
+                                   600000) == nullptr);
+}
+
+PRN_TEST(youtube_music_video_types)
+{
+  PRN_CHECK(prn::music_video_type_is_music("MUSIC_VIDEO_TYPE_ATV"));
+  PRN_CHECK(prn::music_video_type_is_music("MUSIC_VIDEO_TYPE_OMV"));
+  PRN_CHECK(prn::music_video_type_is_music("MUSIC_VIDEO_TYPE_UGC"));
+  PRN_CHECK(!prn::music_video_type_is_music("MUSIC_VIDEO_TYPE_PODCAST_EPISODE"));
+  PRN_CHECK(!prn::music_video_type_is_music(""));
+}
+
+PRN_TEST(youtube_video_details_survive_a_truncated_player_response)
+{
+  // A body cap cuts the response somewhere after `videoDetails`; the prefix is
+  // still valid JSON inside the object, so the lookup must read it anyway.
+  const std::string json =
+      R"({"playabilityStatus":{"status":"UNPLAYABLE"},"videoDetails":{"videoId":"abc123","lengthSeconds":"213","musicVideoType":"MUSIC_VIDEO_TYPE_OMV"},"streamingData":{"formats":[)";
+
+  std::string object_json;
+  PRN_CHECK(prn::extract_video_details(json, object_json));
+
+  prn::YoutubeVideoDetails details;
+  PRN_CHECK(prn::parse_video_details(object_json, details));
+  PRN_CHECK(details.video_id == "abc123");
+  PRN_CHECK(details.music_video_type == "MUSIC_VIDEO_TYPE_OMV");
+  PRN_CHECK(details.length_ms == 213000);
+
+  // A response without details, or one cut inside the object, is inconclusive.
+  PRN_CHECK(!prn::extract_video_details(R"({"playabilityStatus":{}})", object_json));
+  PRN_CHECK(!prn::extract_video_details(
+      R"({"videoDetails":{"videoId":"abc123","title":"cut")", object_json));
 }
