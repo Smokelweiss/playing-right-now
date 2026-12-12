@@ -419,58 +419,76 @@ LookupOutcome YoutubeMusicLookup::lookup_music(const std::string &title,
     cache_[key] = {LookupOutcome::Unknown, suspended_until_ms_, tick_};
     return LookupOutcome::Unknown;
   } else {
-    const std::string query = artist.empty() ? title : artist + " " + title;
-    std::string search_body =
-        R"({"context":{"client":{"clientName":"WEB","clientVersion":"2.20241201.00.00","hl":"en","gl":"US"}},"query":")";
-    search_body += jsonlite::escape(query);
-    search_body += R"(","params":"EgIQAQ%3D%3D"})";
+    // The artist is normally the channel name and helps the search rank the
+    // right upload first. Some artist names also make YouTube answer with a
+    // gate page instead of results ("Confirm your age" for a word in the
+    // channel name), so a title-only search is the fallback when the
+    // artist-qualified one yields no match. The fallback only runs after a
+    // successful request, never when the network itself failed.
+    auto search = [&](const std::string &query, bool &ok) {
+      std::string search_body =
+          R"({"context":{"client":{"clientName":"WEB","clientVersion":"2.20241201.00.00","hl":"en","gl":"US"}},"query":")";
+      search_body += jsonlite::escape(query);
+      search_body += R"(","params":"EgIQAQ%3D%3D"})";
 
-    const HttpResult search =
-        http_post_json(kSearchUrl, search_body, kTimeoutMs, kSearchCap, cancel);
+      const HttpResult answer =
+          http_post_json(kSearchUrl, search_body, kTimeoutMs, kSearchCap, cancel);
+      ok = answer.ok();
+      return ok ? parse_search_results(answer.body) : std::vector<YoutubeCandidate>{};
+    };
+
+    const std::string query = artist.empty() ? title : artist + " " + title;
+    bool search_ok = false;
+    std::vector<YoutubeCandidate> items = search(query, search_ok);
     if (cancel && cancel->load())
       return LookupOutcome::Unknown;
 
-    if (search.ok()) {
-      const auto items = parse_search_results(search.body);
-      const YoutubeCandidate *match = best_search_match(items, title, artist);
-      if (match) {
+    const YoutubeCandidate *match = best_search_match(items, title, artist);
+    if (!match && search_ok && !artist.empty()) {
+      match = nullptr;
+      items = search(title, search_ok);
+      if (cancel && cancel->load())
+        return LookupOutcome::Unknown;
+      match = best_search_match(items, title, artist);
+    }
+
+    if (match) {
+      if (cancel && cancel->load())
+        return LookupOutcome::Unknown;
+
+      // The search answer already carries YouTube's own music mark for songs.
+      // Trusting it saves the player request and gives an instant verdict;
+      // when the badge is absent the player is still asked, because a niche
+      // song may lack the badge while remaining real music.
+      if (match->music_badge) {
+        outcome = LookupOutcome::Music;
+        conclusive = true;
+      } else {
+        std::string player_body =
+            R"({"context":{"client":{"clientName":"WEB_REMIX","clientVersion":"1.20241201.00.00","hl":"en","gl":"US"}},"videoId":")";
+        player_body += match->video_id;
+        player_body += R"("})";
+
+        const HttpResult player =
+            http_post_json(kPlayerUrl, player_body, kTimeoutMs, kPlayerCap, cancel);
         if (cancel && cancel->load())
           return LookupOutcome::Unknown;
 
-        // The search answer already carries YouTube's own music mark for songs.
-        // Trusting it saves the player request and gives an instant verdict;
-        // when the badge is absent the player is still asked, because a niche
-        // song may lack the badge while remaining real music.
-        if (match->music_badge) {
-          outcome = LookupOutcome::Music;
-          conclusive = true;
-        } else {
-          std::string player_body =
-              R"({"context":{"client":{"clientName":"WEB_REMIX","clientVersion":"1.20241201.00.00","hl":"en","gl":"US"}},"videoId":")";
-          player_body += match->video_id;
-          player_body += R"("})";
-
-          const HttpResult player =
-              http_post_json(kPlayerUrl, player_body, kTimeoutMs, kPlayerCap, cancel);
-          if (cancel && cancel->load())
-            return LookupOutcome::Unknown;
-
-          if (player.ok()) {
-            std::string details_json;
-            YoutubeVideoDetails details;
-            if (extract_video_details(player.body, details_json) &&
-                parse_video_details(details_json, details)) {
-              if ((details.video_id.empty() || details.video_id == match->video_id)) {
-                if (music_video_type_is_music(details.music_video_type)) {
-                  outcome = LookupOutcome::Music;
-                  conclusive = true;
-                } else if (type_is_definitely_not_music(details.music_video_type)) {
-                  outcome = LookupOutcome::NotMusic;
-                  conclusive = true;
-                }
-                // An unrecognized type stays Unknown: a new music type must not
-                // be cached as "not music" forever.
+        if (player.ok()) {
+          std::string details_json;
+          YoutubeVideoDetails details;
+          if (extract_video_details(player.body, details_json) &&
+              parse_video_details(details_json, details)) {
+            if ((details.video_id.empty() || details.video_id == match->video_id)) {
+              if (music_video_type_is_music(details.music_video_type)) {
+                outcome = LookupOutcome::Music;
+                conclusive = true;
+              } else if (type_is_definitely_not_music(details.music_video_type)) {
+                outcome = LookupOutcome::NotMusic;
+                conclusive = true;
               }
+              // An unrecognized type stays Unknown: a new music type must not
+              // be cached as "not music" forever.
             }
           }
         }

@@ -9,8 +9,9 @@
  * YouTube itself classifies every video it hosts: search answers mark songs
  * with a MUSIC icon on the thumbnail, and the YouTube Music player response
  * carries `musicVideoType` (MUSIC_VIDEO_TYPE_ATV / OMV / UGC). The lookup
- * searches youtube.com by the playing title and artist, then accepts a
- * candidate when the badge is present or that field says music.
+ * searches youtube.com by the playing title and artist (falling back to the
+ * title alone when the artist-qualified query yields no result), then accepts
+ * a candidate when the badge is present or that field says music.
  *
  * Only the track title/artist leave the machine; no cookies, accounts or
  * browsing history are involved. Definitive answers are cached per track;

@@ -144,7 +144,10 @@ page URL, so browser sessions are the only ambiguous class:
   Firefox/LibreWolf case), a plain `youtube.com` session is looked up on
   YouTube: the plugin searches youtube.com by the playing title and artist
   (track length is not compared; SMTC and YouTube disagree on it too often).
-  A search result with the `MUSIC` thumbnail badge is accepted immediately;
+  If the artist-qualified query returns no match — some artist names make
+  YouTube answer with an age-confirmation page instead of results — the same
+  search is repeated with the title alone. A search result with the `MUSIC`
+  thumbnail badge is accepted immediately;
   otherwise the YouTube Music player response is read (`musicVideoType`: `ATV`,
   `OMV` and `UGC` are music, podcast episodes are not). Album metadata marks
   web music services directly. A failed or inconclusive lookup hides the track
