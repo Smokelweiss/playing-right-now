@@ -1,0 +1,66 @@
+/*
+ * Playing Right Now
+ * Copyright (C) 2026 Smokelweiss
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ *
+ * Lookup helper: runs the YouTube music lookup for the OBS plugin in its own
+ * process.
+ *
+ * A VPN split tunnel can keep obs64.exe off the tunnel by image path, which
+ * leaves OBS without the DNS and route the browser uses; a child process has
+ * its own path and is not excluded, so the plugin delegates the request here.
+ *
+ * stdin : title\nartist\n   (UTF-8, one field per line)
+ * stdout: music|not-music|unknown, then an optional diagnostic line.
+ */
+#include "core/lookup_process.hpp"
+#include "core/youtube_music.hpp"
+
+#include <cstdio>
+#include <iostream>
+#include <string>
+
+namespace {
+
+std::string read_line()
+{
+  std::string line;
+  if (!std::getline(std::cin, line))
+    return {};
+  if (!line.empty() && line.back() == '\r')
+    line.pop_back();
+  return line;
+}
+
+const char *verdict_text(prn::LookupOutcome outcome)
+{
+  switch (outcome) {
+  case prn::LookupOutcome::Music:
+    return "music";
+  case prn::LookupOutcome::NotMusic:
+    return "not-music";
+  case prn::LookupOutcome::Unknown:
+    break;
+  }
+  return "unknown";
+}
+
+} // namespace
+
+int main()
+{
+  // Never spawn another helper from inside the helper.
+  prn::set_external_lookup_allowed(false);
+
+  const std::string title = read_line();
+  const std::string artist = read_line();
+  if (title.empty())
+    return 2;
+
+  prn::YoutubeMusicLookup lookup;
+  const prn::LookupOutcome outcome = lookup.lookup_music(title, artist);
+  std::printf("%s\n", verdict_text(outcome));
+  if (!lookup.last_error().empty())
+    std::printf("%s\n", lookup.last_error().c_str());
+  return 0;
+}

@@ -7,6 +7,7 @@
 
 #include "core/http_client.hpp"
 #include "core/json_lite.hpp"
+#include "core/lookup_process.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -435,6 +436,9 @@ LookupOutcome YoutubeMusicLookup::lookup_music(const std::string &title,
   bool had_match = false;
   std::string matched_video;
 
+  ExternalLookup external;
+  std::string external_error;
+
   if (!kLookupSupported) {
     // No TLS client on this platform; the documented behaviour is to hide the
     // ambiguous track instead of retrying forever.
@@ -443,6 +447,21 @@ LookupOutcome YoutubeMusicLookup::lookup_music(const std::string &title,
   } else if (now < suspended_until_ms_) {
     // Circuit breaker: answer instantly while YouTube is considered down.
     cache_[key] = {LookupOutcome::Unknown, suspended_until_ms_, tick_};
+    return LookupOutcome::Unknown;
+  } else if (external_lookup_enabled() &&
+             run_external_lookup(title, artist, cancel, external)) {
+    // The helper runs the very same lookup in a separate process. It exists
+    // because a VPN split tunnel keeps obs64.exe off the tunnel by image path,
+    // which leaves OBS without the DNS and route the browser uses; a child has
+    // its own path and is not excluded. When the helper is absent (older
+    // install, another platform) the lookup simply happens in-process below.
+    outcome = external.outcome;
+    conclusive = outcome != LookupOutcome::Unknown;
+    if (outcome == LookupOutcome::Unknown)
+      external_error = "helper: " +
+                       (external.error.empty() ? std::string("no diagnosis")
+                                               : external.error);
+  } else if (cancel && cancel->load()) {
     return LookupOutcome::Unknown;
   } else {
     // The artist is normally the channel name and helps the search rank the
@@ -538,7 +557,9 @@ LookupOutcome YoutubeMusicLookup::lookup_music(const std::string &title,
   last_error_.clear();
   if (outcome == LookupOutcome::Unknown) {
     char detail[512];
-    if (had_match) {
+    if (!external_error.empty()) {
+      last_error_ = external_error;
+    } else if (had_match) {
       std::snprintf(detail, sizeof(detail),
                     "matched %s, player request: HTTP %d (error %d, %s, %d ms)",
                     matched_video.c_str(), player_status, player_error,

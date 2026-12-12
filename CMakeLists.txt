@@ -45,8 +45,10 @@ endif()
 # ----------------------------------------------------------------------------
 set(_platform_sources "")
 set(_http_sources "")
+set(_lookup_process_sources "")
 if(WIN32)
   set(_http_sources src/platform/win/http_win.cpp)
+  set(_lookup_process_sources src/platform/win/lookup_process.cpp)
   if(ENABLE_WIN_SMTC)
     set(_platform_sources
       src/platform/win/smtc_source.cpp
@@ -55,11 +57,13 @@ if(WIN32)
   endif()
 elseif(APPLE)
   set(_http_sources src/platform/posix/http_posix.cpp)
+  set(_lookup_process_sources src/platform/posix/lookup_process.cpp)
   set(_platform_sources
     src/platform/macos/macos_source.cpp
   )
 elseif(UNIX)
   set(_http_sources src/platform/posix/http_posix.cpp)
+  set(_lookup_process_sources src/platform/posix/lookup_process.cpp)
   find_package(PkgConfig REQUIRED)
   pkg_check_modules(GIO REQUIRED IMPORTED_TARGET gio-2.0)
   set(_platform_sources
@@ -80,7 +84,9 @@ add_library(prn-core STATIC
   src/core/youtube_music.cpp
   src/core/json_lite.cpp
   src/core/http_client.cpp
+  src/core/lookup_process.cpp
   ${_http_sources}
+  ${_lookup_process_sources}
   src/core/adapters.cpp
   src/core/extension_state.cpp
   src/core/version.cpp
@@ -162,6 +168,22 @@ else()
   set(_host_destination "${_name}/host")
 endif()
 install(TARGETS prn-extension-host RUNTIME DESTINATION "${_host_destination}" COMPONENT Runtime)
+
+# ----------------------------------------------------------------------------
+# Lookup helper. Windows VPN clients keep single applications off the tunnel by
+# image path; obs64.exe is often excluded so streaming stays direct, which also
+# takes away the DNS and route the browser uses for YouTube. This helper has
+# its own path, so the plugin delegates the lookup to it and reads the verdict.
+# ----------------------------------------------------------------------------
+add_executable(prn-lookup src/lookup/main.cpp)
+target_link_libraries(prn-lookup PRIVATE prn-core)
+if(WIN32)
+  target_compile_options(prn-lookup PRIVATE /utf-8)
+endif()
+set_target_properties(prn-lookup PROPERTIES
+  OUTPUT_NAME "${_name}-lookup"
+  CXX_STANDARD 20)
+install(TARGETS prn-lookup RUNTIME DESTINATION "${_host_destination}" COMPONENT Runtime)
 
 # ----------------------------------------------------------------------------
 # Tests

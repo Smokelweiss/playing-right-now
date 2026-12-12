@@ -6,6 +6,7 @@
 #include "test_framework.hpp"
 
 #include "core/music_filter.hpp"
+#include "core/lookup_process.hpp"
 #include "core/youtube_music.hpp"
 
 namespace {
@@ -218,4 +219,42 @@ PRN_TEST(youtube_video_details_survive_a_truncated_player_response)
   PRN_CHECK(!prn::extract_video_details(R"({"playabilityStatus":{}})", object_json));
   PRN_CHECK(!prn::extract_video_details(
       R"({"videoDetails":{"videoId":"abc123","title":"cut")", object_json));
+}
+
+PRN_TEST(lookup_helper_answer_is_parsed)
+{
+  // The helper is a separate process, so its answer arrives as text: the
+  // verdict first, an optional diagnostic second, CRLF tolerated.
+  prn::ExternalLookup answer;
+  PRN_CHECK(prn::parse_helper_answer("music\n", answer));
+  PRN_CHECK(answer.outcome == prn::LookupOutcome::Music);
+  PRN_CHECK(answer.error.empty());
+
+  PRN_CHECK(prn::parse_helper_answer("not-music\r\n", answer));
+  PRN_CHECK(answer.outcome == prn::LookupOutcome::NotMusic);
+  PRN_CHECK(answer.error.empty());
+
+  PRN_CHECK(prn::parse_helper_answer(
+      "unknown\nartist search: HTTP 0 (error 12002, send), 0 candidate(s)\n", answer));
+  PRN_CHECK(answer.outcome == prn::LookupOutcome::Unknown);
+  PRN_CHECK(answer.error == "artist search: HTTP 0 (error 12002, send), 0 candidate(s)");
+
+  // A missing or unreadable answer must not be mistaken for a verdict, and a
+  // diagnostic line alone is not one either.
+  PRN_CHECK(!prn::parse_helper_answer("", answer));
+  PRN_CHECK(!prn::parse_helper_answer("yes\n", answer));
+  PRN_CHECK(!prn::parse_helper_answer("artist search failed\n", answer));
+}
+
+PRN_TEST(lookup_helper_delegation_can_be_disabled)
+{
+  // The helper disables delegation for itself, otherwise it would spawn
+  // another helper for every lookup.
+  PRN_CHECK(prn::external_lookup_enabled());
+  prn::set_external_lookup_allowed(false);
+  prn::ExternalLookup answer;
+  PRN_CHECK(!prn::run_external_lookup("Some track", "Some artist", nullptr, answer));
+  PRN_CHECK(answer.outcome == prn::LookupOutcome::Unknown);
+  prn::set_external_lookup_allowed(true);
+  PRN_CHECK(prn::external_lookup_enabled());
 }

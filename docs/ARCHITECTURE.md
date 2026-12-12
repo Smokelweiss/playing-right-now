@@ -161,6 +161,16 @@ page URL, so browser sessions are the only ambiguous class:
   connection, because automatic proxy discovery is the usual reason a request
   that works from a standalone process times out inside a host process. The
   failure log names the HTTP step, the WinHttp error and the time spent.
+- On Windows the lookup normally runs in a bundled helper process
+  (`playing-right-now-lookup.exe`, installed next to the plugin), not inside
+  OBS. VPN split tunnels keep applications off the tunnel by image path; a
+  streamer typically excludes `obs64.exe` so the stream stays direct, and that
+  exclusion also removes the DNS and route the browser uses for YouTube. The
+  helper has its own image path, so it stays on the tunnel. The plugin writes
+  the title and artist to the helper's stdin, reads one verdict line
+  (`music`/`not-music`/`unknown`) and one optional diagnostic line, and falls
+  back to the in-process lookup when the helper is missing or answers nothing.
+  The helper never delegates again, so there is no process chain.
 - Mozilla-derived browsers (Firefox, LibreWolf, Waterfox) register opaque
   AUMIDs instead of names; they are recognized explicitly, otherwise an
   "unknown app" would be treated as a music player and let every video through.
