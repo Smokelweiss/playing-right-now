@@ -18,4 +18,10 @@ bool run_external_lookup(const std::string &, const std::string &,
   return false;
 }
 
+// The helper is not shipped on other platforms; lookups stay in-process.
+bool external_lookup_available()
+{
+  return false;
+}
+
 } // namespace prn

@@ -258,3 +258,33 @@ PRN_TEST(lookup_helper_delegation_can_be_disabled)
   prn::set_external_lookup_allowed(true);
   PRN_CHECK(prn::external_lookup_enabled());
 }
+
+PRN_TEST(titles_with_diacritics_compare_equal)
+{
+  // SMTC reports "Kensho"; the YouTube upload is "Kenshō". A byte comparison
+  // hid a real album, so Latin letters with diacritics fold to their base.
+  PRN_CHECK(prn::normalize_title("Edelweiss - Kenshō (full album, 2026)") ==
+            prn::normalize_title("Edelweiss - Kensho (full album, 2026)"));
+  PRN_CHECK(prn::normalize_title("Motörhead - Ace of Spades") ==
+            prn::normalize_title("Motorhead - Ace of Spades"));
+  PRN_CHECK(prn::normalize_title("Sigur Rós") == prn::normalize_title("Sigur Ros"));
+  // Non-Latin scripts stay byte-exact instead of being stripped.
+  PRN_CHECK(prn::normalize_title("Кино - Группа крови") !=
+            prn::normalize_title("Kino - Gruppa krovi"));
+  PRN_CHECK(prn::normalize_title("Кино - Группа крови") !=
+            prn::normalize_title(""));
+}
+
+PRN_TEST(diacritic_candidate_is_matched)
+{
+  prn::YoutubeCandidate item;
+  item.video_id = "deadbeef001";
+  item.title = "Edelweiss - Kenshō (full album, 2026)";
+  item.channel = "DEATH FETISH";
+  item.music_badge = true;
+  const std::vector<prn::YoutubeCandidate> items{item};
+  const prn::YoutubeCandidate *match =
+      prn::best_search_match(items, "Edelweiss - Kensho (full album, 2026)", "DEATH FETISH");
+  PRN_CHECK(match == &items[0]);
+}
+

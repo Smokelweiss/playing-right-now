@@ -179,6 +179,79 @@ bool type_is_definitely_not_music(const std::string &type)
   return type.empty() || type == "MUSIC_VIDEO_TYPE_PODCAST_EPISODE";
 }
 
+// Base letter for a Latin letter that carries a diacritic. Uploaders and
+// players rarely agree on them: SMTC reports "Kensho", YouTube publishes
+// "Kenshō", and a byte comparison would hide a real album. Only the Latin
+// blocks are folded; other scripts stay byte-exact (and are still compared,
+// just not transliterated).
+const char *latin_base_letter(unsigned cp)
+{
+  switch (cp) {
+  case 0x00C0: case 0x00C1: case 0x00C2: case 0x00C3: case 0x00C4: case 0x00C5:
+  case 0x00E0: case 0x00E1: case 0x00E2: case 0x00E3: case 0x00E4: case 0x00E5:
+  case 0x0100: case 0x0101: case 0x0102: case 0x0103: case 0x0104: case 0x0105:
+    return "a";
+  case 0x00C6: case 0x00E6:
+    return "ae";
+  case 0x00C7: case 0x00E7: case 0x0106: case 0x0107: case 0x0108: case 0x0109:
+  case 0x010A: case 0x010B: case 0x010C: case 0x010D:
+    return "c";
+  case 0x00D0: case 0x00F0: case 0x010E: case 0x010F: case 0x0110: case 0x0111:
+    return "d";
+  case 0x00C8: case 0x00C9: case 0x00CA: case 0x00CB: case 0x00E8: case 0x00E9:
+  case 0x00EA: case 0x00EB: case 0x0112: case 0x0113: case 0x0114: case 0x0115:
+  case 0x0116: case 0x0117: case 0x0118: case 0x0119: case 0x011A: case 0x011B:
+    return "e";
+  case 0x011C: case 0x011D: case 0x011E: case 0x011F: case 0x0120: case 0x0121:
+  case 0x0122: case 0x0123:
+    return "g";
+  case 0x0124: case 0x0125: case 0x0126: case 0x0127:
+    return "h";
+  case 0x00CC: case 0x00CD: case 0x00CE: case 0x00CF: case 0x00EC: case 0x00ED:
+  case 0x00EE: case 0x00EF: case 0x0128: case 0x0129: case 0x012A: case 0x012B:
+  case 0x012C: case 0x012D: case 0x012E: case 0x012F: case 0x0130: case 0x0131:
+    return "i";
+  case 0x0134: case 0x0135:
+    return "j";
+  case 0x0136: case 0x0137: case 0x0138:
+    return "k";
+  case 0x0139: case 0x013A: case 0x013B: case 0x013C: case 0x013D: case 0x013E:
+  case 0x0141: case 0x0142:
+    return "l";
+  case 0x00D1: case 0x00F1: case 0x0143: case 0x0144: case 0x0145: case 0x0146:
+  case 0x0147: case 0x0148: case 0x014A: case 0x014B:
+    return "n";
+  case 0x00D2: case 0x00D3: case 0x00D4: case 0x00D5: case 0x00D6: case 0x00F2:
+  case 0x00F3: case 0x00F4: case 0x00F5: case 0x00F6: case 0x014C: case 0x014D:
+  case 0x014E: case 0x014F: case 0x0150: case 0x0151:
+    return "o";
+  case 0x0152: case 0x0153:
+    return "oe";
+  case 0x0154: case 0x0155: case 0x0156: case 0x0157: case 0x0158: case 0x0159:
+    return "r";
+  case 0x015A: case 0x015B: case 0x015C: case 0x015D: case 0x015E: case 0x015F:
+  case 0x0160: case 0x0161: case 0x017F:
+    return "s";
+  case 0x0162: case 0x0163: case 0x0164: case 0x0165: case 0x0166: case 0x0167:
+    return "t";
+  case 0x00DE: case 0x00FE:
+    return "th";
+  case 0x00D9: case 0x00DA: case 0x00DB: case 0x00DC: case 0x00F9: case 0x00FA:
+  case 0x00FB: case 0x00FC: case 0x0168: case 0x0169: case 0x016A: case 0x016B:
+  case 0x016C: case 0x016D: case 0x016E: case 0x016F: case 0x0170: case 0x0171:
+  case 0x0172: case 0x0173:
+    return "u";
+  case 0x0174: case 0x0175:
+    return "w";
+  case 0x00DD: case 0x00FD: case 0x00FF: case 0x0176: case 0x0177: case 0x0178:
+    return "y";
+  case 0x0179: case 0x017A: case 0x017B: case 0x017C: case 0x017D: case 0x017E:
+    return "z";
+  default:
+    return nullptr;
+  }
+}
+
 } // namespace
 
 std::string normalize_title(const std::string &text)
@@ -198,6 +271,20 @@ std::string normalize_title(const std::string &text)
         pending_space = true;
       }
       continue;
+    }
+    // Latin letters with diacritics fold to their base letter, so "Kenshō"
+    // and "Kensho" compare equal. Only two-byte sequences are folded.
+    if ((c == 0xC3 || c == 0xC4 || c == 0xC5) && i + 1 < text.size()) {
+      const unsigned char next = static_cast<unsigned char>(text[i + 1]);
+      const unsigned cp = ((c & 0x1Fu) << 6) | (next & 0x3Fu);
+      if (const char *folded = latin_base_letter(cp)) {
+        if (pending_space && !out.empty())
+          out += ' ';
+        pending_space = false;
+        out += folded;
+        ++i;
+        continue;
+      }
     }
     // Unicode dashes, quotes and the ellipsis (U+2010..U+203F), and the
     // no-break space: uploaders and the OS rarely use the same one, so they
@@ -556,16 +643,18 @@ LookupOutcome YoutubeMusicLookup::lookup_music(const std::string &title,
 
   last_error_.clear();
   if (outcome == LookupOutcome::Unknown) {
-    char detail[512];
     if (!external_error.empty()) {
       last_error_ = external_error;
     } else if (had_match) {
+      char detail[512];
       std::snprintf(detail, sizeof(detail),
                     "matched %s, player request: HTTP %d (error %d, %s, %d ms)",
                     matched_video.c_str(), player_status, player_error,
                     player_stage.empty() ? "ok" : player_stage.c_str(),
                     player_elapsed_ms);
+      last_error_ = detail;
     } else {
+      char detail[512];
       std::snprintf(detail, sizeof(detail),
                     "artist search: HTTP %d (error %d, %s, %d ms), %zu candidate(s); "
                     "title-only search: %s HTTP %d (error %d, %s, %d ms), "
@@ -577,8 +666,8 @@ LookupOutcome YoutubeMusicLookup::lookup_music(const std::string &title,
                     title_answer.error,
                     title_answer.stage.empty() ? "no stage" : title_answer.stage.c_str(),
                     title_answer.elapsed_ms, title_answer.count);
+      last_error_ = detail;
     }
-    last_error_ = detail;
   }
 
   if (cache_.size() >= kMaxCache) {

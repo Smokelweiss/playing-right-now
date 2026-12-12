@@ -49,4 +49,9 @@ bool run_external_lookup(const std::string &title, const std::string &artist,
 void set_external_lookup_allowed(bool allowed);
 bool external_lookup_enabled();
 
+// True when the lookup helper exists where run_external_lookup() expects it.
+// Used for the one-line load-time log, so a missing helper is not mistaken for
+// a network failure.
+bool external_lookup_available();
+
 } // namespace prn

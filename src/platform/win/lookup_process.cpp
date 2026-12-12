@@ -43,6 +43,16 @@ std::wstring module_directory()
   return text;
 }
 
+// Absolute path of the helper, or empty when OBS has no module path (cannot
+// happen in practice, but a bad path must not crash the loader).
+std::wstring helper_path()
+{
+  const std::wstring directory = module_directory();
+  if (directory.empty())
+    return {};
+  return directory + kHelperName;
+}
+
 // A track title with a line break would desync the two-line protocol.
 std::string escape_line(const std::string &text)
 {
@@ -63,6 +73,15 @@ void terminate(HANDLE process)
 
 } // namespace
 
+bool external_lookup_available()
+{
+  const std::wstring exe = helper_path();
+  if (exe.empty())
+    return false;
+  const DWORD attributes = GetFileAttributesW(exe.c_str());
+  return attributes != INVALID_FILE_ATTRIBUTES && !(attributes & FILE_ATTRIBUTE_DIRECTORY);
+}
+
 bool run_external_lookup(const std::string &title, const std::string &artist,
                          const std::atomic<bool> *cancel, ExternalLookup &out)
 {
@@ -71,10 +90,9 @@ bool run_external_lookup(const std::string &title, const std::string &artist,
   if (!external_lookup_enabled() || title.empty())
     return false;
 
-  const std::wstring directory = module_directory();
-  if (directory.empty())
+  const std::wstring exe = helper_path();
+  if (exe.empty())
     return false;
-  const std::wstring exe = directory + kHelperName;
   const DWORD attributes = GetFileAttributesW(exe.c_str());
   if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_DIRECTORY)) {
     out.error = "helper not installed next to the plugin";

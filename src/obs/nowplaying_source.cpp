@@ -399,8 +399,8 @@ void worker_loop(SourceData *sd)
               c.title, c.artist, &sd->stop);
           if (outcome != LookupOutcome::Music) {
             if (outcome == LookupOutcome::Unknown &&
-                looked_up_title != c.title) {
-              looked_up_title = c.title;
+                looked_up_title != normalize_title(c.title)) {
+              looked_up_title = normalize_title(c.title);
               blog(LOG_WARNING,
                    "[playing-right-now] YouTube music lookup failed for '%s' "
                    "(artist '%s'): %s; the track stays hidden until the lookup "
@@ -410,7 +410,7 @@ void worker_loop(SourceData *sd)
             }
             continue;
           }
-          looked_up_title = c.title;
+          looked_up_title = normalize_title(c.title);
         }
       }
       accepted.push_back(c);
