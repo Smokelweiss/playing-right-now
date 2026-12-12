@@ -31,11 +31,12 @@ constexpr const char *kPlayerUrl =
     "AIzaSyAO_FJ2SlqU8Q4STEHLGCilw_Y9_11qcW8";
 // Upper bound for one HTTP request; the WinHTTP adapter splits it into
 // connect/send/receive budgets so one call cannot stall for four times this.
-// The lookup runs on a background worker thread, so a generous timeout only
-// delays the overlay, never the render. It was raised from two seconds after
-// lookups kept failing inside OBS (loaded while encoding) although the same
-// requests answered in about 1.5 s from a standalone process.
-constexpr int kTimeoutMs = 8000;
+// Per attempt, not per operation: the HTTP layer hands the remaining budget to
+// each WinHTTP step. The lookup runs on a background worker thread, so a
+// generous timeout only delays the overlay, never the render. A request that
+// fails at the transport level is retried once over a direct connection, so a
+// track may cost two attempts.
+constexpr int kTimeoutMs = 6000;
 // A renderer block is roughly 30 KiB in the pretty-printed response. 512 KiB
 // covers the first ~15 results, which is where a niche title normally sits.
 constexpr std::size_t kSearchCap = 512u * 1024u;
@@ -420,11 +421,19 @@ LookupOutcome YoutubeMusicLookup::lookup_music(const std::string &title,
     bool ok{false};
     int status{0};
     int error{0};
+    std::string stage;
+    int elapsed_ms{0};
     std::size_t count{0};
   };
   SearchAnswer first_answer;
   SearchAnswer title_answer;
   bool title_search_ran = false;
+  int player_status = 0;
+  int player_error = 0;
+  std::string player_stage;
+  int player_elapsed_ms = 0;
+  bool had_match = false;
+  std::string matched_video;
 
   if (!kLookupSupported) {
     // No TLS client on this platform; the documented behaviour is to hide the
@@ -452,6 +461,8 @@ LookupOutcome YoutubeMusicLookup::lookup_music(const std::string &title,
           http_post_json(kSearchUrl, search_body, kTimeoutMs, kSearchCap, cancel);
       answer_out.status = answer.status;
       answer_out.error = answer.error_code;
+      answer_out.stage = answer.stage;
+      answer_out.elapsed_ms = answer.elapsed_ms;
       answer_out.ok = answer.ok();
       if (!answer_out.ok)
         return std::vector<YoutubeCandidate>{};
@@ -475,6 +486,8 @@ LookupOutcome YoutubeMusicLookup::lookup_music(const std::string &title,
     }
 
     if (match) {
+      had_match = true;
+      matched_video = match->video_id;
       if (cancel && cancel->load())
         return LookupOutcome::Unknown;
 
@@ -493,6 +506,10 @@ LookupOutcome YoutubeMusicLookup::lookup_music(const std::string &title,
 
         const HttpResult player =
             http_post_json(kPlayerUrl, player_body, kTimeoutMs, kPlayerCap, cancel);
+        player_status = player.status;
+        player_error = player.error_code;
+        player_stage = player.stage;
+        player_elapsed_ms = player.elapsed_ms;
         if (cancel && cancel->load())
           return LookupOutcome::Unknown;
 
@@ -520,13 +537,26 @@ LookupOutcome YoutubeMusicLookup::lookup_music(const std::string &title,
 
   last_error_.clear();
   if (outcome == LookupOutcome::Unknown) {
-    char detail[320];
-    std::snprintf(detail, sizeof(detail),
-                  "artist search: HTTP %d (error %d), %zu candidate(s); "
-                  "title-only search: %s HTTP %d (error %d), %zu candidate(s)",
-                  first_answer.status, first_answer.error, first_answer.count,
-                  title_search_ran ? "" : "not run,", title_answer.status,
-                  title_answer.error, title_answer.count);
+    char detail[512];
+    if (had_match) {
+      std::snprintf(detail, sizeof(detail),
+                    "matched %s, player request: HTTP %d (error %d, %s, %d ms)",
+                    matched_video.c_str(), player_status, player_error,
+                    player_stage.empty() ? "ok" : player_stage.c_str(),
+                    player_elapsed_ms);
+    } else {
+      std::snprintf(detail, sizeof(detail),
+                    "artist search: HTTP %d (error %d, %s, %d ms), %zu candidate(s); "
+                    "title-only search: %s HTTP %d (error %d, %s, %d ms), "
+                    "%zu candidate(s)",
+                    first_answer.status, first_answer.error,
+                    first_answer.stage.empty() ? "no stage" : first_answer.stage.c_str(),
+                    first_answer.elapsed_ms, first_answer.count,
+                    title_search_ran ? "" : "not run,", title_answer.status,
+                    title_answer.error,
+                    title_answer.stage.empty() ? "no stage" : title_answer.stage.c_str(),
+                    title_answer.elapsed_ms, title_answer.count);
+    }
     last_error_ = detail;
   }
 

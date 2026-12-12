@@ -156,7 +156,11 @@ page URL, so browser sessions are the only ambiguous class:
 - The lookup is the only outbound network request in the music filter. It
   sends the track title/artist to YouTube and no cookies, account data or
   browsing history. Extension sessions that report the page host/category are
-  classified locally without a request.
+  classified locally without a request. The request honours the system proxy;
+  if it fails before reaching the server it is retried once over a direct
+  connection, because automatic proxy discovery is the usual reason a request
+  that works from a standalone process times out inside a host process. The
+  failure log names the HTTP step, the WinHttp error and the time spent.
 - Mozilla-derived browsers (Firefox, LibreWolf, Waterfox) register opaque
   AUMIDs instead of names; they are recognized explicitly, otherwise an
   "unknown app" would be treated as a music player and let every video through.

@@ -46,7 +46,7 @@ void print_state(const prn::NowPlayingState &st, prn::YoutubeMusicLookup &lookup
   if (!st.artwork_uri.empty())
     std::printf("  [art %dx%d]", st.artwork_width, st.artwork_height);
   prn::MusicVerdict verdict = prn::classify_music(st);
-  const char *lookup_note = "";
+  std::string lookup_note;
   if (verdict == prn::MusicVerdict::NeedsLookup) {
     const prn::LookupOutcome outcome =
         lookup.lookup_music(st.title, st.artist);
@@ -55,12 +55,13 @@ void print_state(const prn::NowPlayingState &st, prn::YoutubeMusicLookup &lookup
     else {
       verdict = prn::MusicVerdict::NotMusic;
       if (outcome == prn::LookupOutcome::Unknown)
-        lookup_note = " (lookup failed)";
+        lookup_note = " (lookup failed: " + lookup.last_error() + ")";
     }
   }
   std::printf("  [app \"%s\" host \"%s\" type \"%s\" music %s%s]", st.app_id.c_str(),
               st.web_host.c_str(), st.media_type.c_str(),
-              verdict == prn::MusicVerdict::Music ? "yes" : "no", lookup_note);
+              verdict == prn::MusicVerdict::Music ? "yes" : "no",
+              lookup_note.c_str());
   std::printf("\n");
 }
 

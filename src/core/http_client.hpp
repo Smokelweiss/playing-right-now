@@ -34,6 +34,10 @@ struct HttpResult {
   // 12002 = timeout, 12007 = host not resolved, 12029 = connect failed,
   // 12175 = TLS failure. Shown in the lookup warning to explain a status 0.
   int error_code{0};
+  // Step that failed ("connect", "send", "receive", "body", ...), empty on a
+  // request that reached the server. Diagnostics only.
+  std::string stage;
+  int elapsed_ms{0};
   std::string body;
 
   bool ok() const { return status >= 200 && status < 300; }
