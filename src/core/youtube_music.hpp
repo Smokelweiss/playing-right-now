@@ -6,9 +6,11 @@
  * YouTube music lookup. Windows gives a browser session only the title,
  * channel and album; Firefox/LibreWolf do not pass the page category (or even
  * the URL) to SMTC. YouTube itself classifies every video it hosts: the
- * YouTube Music player response carries `musicVideoType`
- * (MUSIC_VIDEO_TYPE_ATV / OMV / UGC). The lookup searches youtube.com by the
- * playing title and artist, then reads that field.
+ * YouTube itself classifies every video it hosts: search answers mark songs
+ * with a MUSIC icon on the thumbnail, and the YouTube Music player response
+ * carries `musicVideoType` (MUSIC_VIDEO_TYPE_ATV / OMV / UGC). The lookup
+ * searches youtube.com by the playing title and artist, then accepts a
+ * candidate when the badge is present or that field says music.
  *
  * Only the track title/artist leave the machine; no cookies, accounts or
  * browsing history are involved. Definitive answers are cached per track;
@@ -32,6 +34,11 @@ struct YoutubeCandidate {
   std::string video_id;
   std::string title;
   std::string channel;
+  // Search results mark songs with a MUSIC icon on the thumbnail; verified to
+  // agree with YouTube Music's `musicVideoType` on music videos, podcasts,
+  // tutorials and ambient videos. A badge is enough to accept the track
+  // without asking the player; its absence says nothing.
+  bool music_badge{false};
 };
 
 enum class LookupOutcome {

@@ -143,10 +143,11 @@ page URL, so browser sessions are the only ambiguous class:
 - Without a category (or without any page URL at all, the usual
   Firefox/LibreWolf case), a plain `youtube.com` session is looked up on
   YouTube: the plugin searches youtube.com by the playing title and artist
-  (track length is not compared; SMTC and YouTube disagree on it too often),
-  then reads the YouTube Music player response (`musicVideoType`: `ATV`, `OMV`
-  and `UGC` are music, podcast episodes are not). Album metadata marks web
-  music services directly. A failed or inconclusive lookup hides the track
+  (track length is not compared; SMTC and YouTube disagree on it too often).
+  A search result with the `MUSIC` thumbnail badge is accepted immediately;
+  otherwise the YouTube Music player response is read (`musicVideoType`: `ATV`,
+  `OMV` and `UGC` are music, podcast episodes are not). Album metadata marks
+  web music services directly. A failed or inconclusive lookup hides the track
   rather than guessing; results are cached per track. Unknown non-YouTube
   hosts without a category are not music.
 - The lookup is the only outbound network request in the music filter. It

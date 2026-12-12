@@ -175,6 +175,21 @@ PRN_TEST(youtube_search_results_match_by_title)
             nullptr);
 }
 
+PRN_TEST(youtube_search_results_detect_music_badge)
+{
+  // Songs carry a MUSIC icon on the thumbnail; talk and gaming results carry
+  // bucket, clock and expand icons instead. Only the exact type is a badge:
+  // AUDIO_BADGE and the other overlay icons must not be mistaken for it.
+  const std::string json =
+      R"({"videoRenderer": {"videoId": "song1", "title": {"runs": [{"text": "Song"}]}, "longBylineText": {"runs": [{"text": "Artist"}]}, "thumbnailOverlays": [{"thumbnailOverlayHoverTextRenderer": {"text": {"simpleText": "Song"}, "icon": {"iconType": "MUSIC"}}}]}, "videoRenderer": {"videoId": "talk1", "title": {"runs": [{"text": "Talk"}]}, "longBylineText": {"runs": [{"text": "Host"}]}, "thumbnailOverlays": [{"thumbnailOverlayTimeStatusRenderer": {"text": {"simpleText": "1:02:03"}, "style": "DEFAULT"}}]}, "videoRenderer": {"videoId": "audio1", "title": {"runs": [{"text": "Audio"}]}, "longBylineText": {"runs": [{"text": "Channel"}]}, "thumbnailOverlays": [{"thumbnailOverlayToggleButtonRenderer": {"icon": {"iconType": "AUDIO_BADGE"}}}]}})";
+
+  const auto items = prn::parse_search_results(json);
+  PRN_CHECK(items.size() == 3);
+  PRN_CHECK(items[0].music_badge);
+  PRN_CHECK(!items[1].music_badge);
+  PRN_CHECK(!items[2].music_badge);
+}
+
 PRN_TEST(youtube_music_video_types)
 {
   PRN_CHECK(prn::music_video_type_is_music("MUSIC_VIDEO_TYPE_ATV"));

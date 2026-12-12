@@ -226,6 +226,7 @@ std::vector<YoutubeCandidate> parse_search_results(const std::string &json)
       R"re("title"\s*:\s*\{\s*"runs"\s*:\s*\[\s*\{\s*"text"\s*:\s*"((?:[^"\\]|\\.)*)")re");
   static const std::regex kChannel(
       R"re("(?:longBylineText|ownerText|shortBylineText)"\s*:\s*\{\s*"runs"\s*:\s*\[\s*\{\s*"text"\s*:\s*"((?:[^"\\]|\\.)*)")re");
+  static const std::regex kMusicBadge(R"re("iconType"\s*:\s*"MUSIC")re");
 
   std::vector<YoutubeCandidate> out;
   const std::string marker = "\"videoRenderer\":";
@@ -252,6 +253,7 @@ std::vector<YoutubeCandidate> parse_search_results(const std::string &json)
     item.video_id = first_capture(block, kVideoId);
     item.title = json_unescape(first_capture(block, kTitle));
     item.channel = json_unescape(first_capture(block, kChannel));
+    item.music_badge = std::regex_search(block, kMusicBadge);
     if (!item.video_id.empty())
       out.push_back(std::move(item));
   }
@@ -435,31 +437,40 @@ LookupOutcome YoutubeMusicLookup::lookup_music(const std::string &title,
         if (cancel && cancel->load())
           return LookupOutcome::Unknown;
 
-        std::string player_body =
-            R"({"context":{"client":{"clientName":"WEB_REMIX","clientVersion":"1.20241201.00.00","hl":"en","gl":"US"}},"videoId":")";
-        player_body += match->video_id;
-        player_body += R"("})";
+        // The search answer already carries YouTube's own music mark for songs.
+        // Trusting it saves the player request and gives an instant verdict;
+        // when the badge is absent the player is still asked, because a niche
+        // song may lack the badge while remaining real music.
+        if (match->music_badge) {
+          outcome = LookupOutcome::Music;
+          conclusive = true;
+        } else {
+          std::string player_body =
+              R"({"context":{"client":{"clientName":"WEB_REMIX","clientVersion":"1.20241201.00.00","hl":"en","gl":"US"}},"videoId":")";
+          player_body += match->video_id;
+          player_body += R"("})";
 
-        const HttpResult player =
-            http_post_json(kPlayerUrl, player_body, kTimeoutMs, kPlayerCap, cancel);
-        if (cancel && cancel->load())
-          return LookupOutcome::Unknown;
+          const HttpResult player =
+              http_post_json(kPlayerUrl, player_body, kTimeoutMs, kPlayerCap, cancel);
+          if (cancel && cancel->load())
+            return LookupOutcome::Unknown;
 
-        if (player.ok()) {
-          std::string details_json;
-          YoutubeVideoDetails details;
-          if (extract_video_details(player.body, details_json) &&
-              parse_video_details(details_json, details)) {
-            if ((details.video_id.empty() || details.video_id == match->video_id)) {
-              if (music_video_type_is_music(details.music_video_type)) {
-                outcome = LookupOutcome::Music;
-                conclusive = true;
-              } else if (type_is_definitely_not_music(details.music_video_type)) {
-                outcome = LookupOutcome::NotMusic;
-                conclusive = true;
+          if (player.ok()) {
+            std::string details_json;
+            YoutubeVideoDetails details;
+            if (extract_video_details(player.body, details_json) &&
+                parse_video_details(details_json, details)) {
+              if ((details.video_id.empty() || details.video_id == match->video_id)) {
+                if (music_video_type_is_music(details.music_video_type)) {
+                  outcome = LookupOutcome::Music;
+                  conclusive = true;
+                } else if (type_is_definitely_not_music(details.music_video_type)) {
+                  outcome = LookupOutcome::NotMusic;
+                  conclusive = true;
+                }
+                // An unrecognized type stays Unknown: a new music type must not
+                // be cached as "not music" forever.
               }
-              // An unrecognized type stays Unknown: a new music type must not
-              // be cached as "not music" forever.
             }
           }
         }
