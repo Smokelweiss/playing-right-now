@@ -58,7 +58,8 @@ void print_state(const prn::NowPlayingState &st, prn::YoutubeMusicLookup &lookup
         lookup_note = " (lookup failed: " + lookup.last_error() + ")";
     }
   }
-  std::printf("  [app \"%s\" host \"%s\" type \"%s\" music %s%s]", st.app_id.c_str(),
+  std::printf("  [audio %d app \"%s\" host \"%s\" type \"%s\" music %s%s]",
+              static_cast<int>(st.audio_level), st.app_id.c_str(),
               st.web_host.c_str(), st.media_type.c_str(),
               verdict == prn::MusicVerdict::Music ? "yes" : "no",
               lookup_note.c_str());

@@ -183,7 +183,8 @@ std::string json_escape(const std::string &value)
 }
 
 std::string build_state_json(const NowPlayingState &st, const OverlayOptions &opt,
-                             const std::string &escaped_artwork)
+                             const std::string &escaped_artwork,
+                             bool include_volatile = true)
 {
   std::string j = "{\"v\":1";
   j += ",\"sourceId\":\"" + json_escape(st.source_id) + "\"";
@@ -200,9 +201,11 @@ std::string build_state_json(const NowPlayingState &st, const OverlayOptions &op
   if (opt.artwork && !escaped_artwork.empty())
     j += ",\"artwork\":\"" + escaped_artwork + "\"";
 
-  j += ",\"positionMs\":" + std::to_string(st.position_ms > 0 ? st.position_ms : 0);
+  if (include_volatile) {
+    j += ",\"positionMs\":" + std::to_string(st.position_ms > 0 ? st.position_ms : 0);
+    j += ",\"updatedAtMs\":" + std::to_string(st.updated_at_ms);
+  }
   j += ",\"durationMs\":" + std::to_string(st.duration_ms > 0 ? st.duration_ms : 0);
-  j += ",\"updatedAtMs\":" + std::to_string(st.updated_at_ms);
   j += std::string(",\"options\":{\"artwork\":") + (opt.artwork ? "true" : "false");
   j += std::string(",\"album\":") + (opt.album ? "true" : "false");
   j += std::string(",\"source\":") + (opt.source ? "true" : "false");
@@ -658,14 +661,20 @@ void worker_loop(SourceData *sd)
         artwork_escaped.clear();
       }
       const std::string json = build_state_json(*current, options, artwork_escaped);
+      // Position and metadata age change on every poll; treating them as state
+      // would push a browser event every 100 ms, which restarts theme
+      // animations and floods the log. Only the visible identity counts as a
+      // change; progress is refreshed by the heartbeat below.
+      const std::string identity =
+          build_state_json(*current, options, artwork_escaped, false);
       std::lock_guard<std::mutex> lock(sd->mutex);
       const int64_t now = steady_ms();
       const bool heartbeat = last_publish_ms == 0 || now - last_publish_ms >= kRepublishMs;
-      const bool state_changed = json != sd->last_json;
+      const bool state_changed = identity != sd->last_json;
       if ((state_changed || force_publish || heartbeat) && sd->browser) {
         const bool was_published = published;
         publish(sd, json, false);
-        sd->last_json = json;
+        sd->last_json = identity;
         last_publish_ms = now;
         published = true;
         selected_label = probe_label(*current);
