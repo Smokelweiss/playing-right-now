@@ -378,6 +378,11 @@ void worker_loop(SourceData *sd)
 {
   Selector selector;
   bool published = false;
+  // What is actually on screen. An app can hand its media session to another
+  // paused tab (same AUMID); that tab must not replace the track the viewer is
+  // still watching until the overlay really hides.
+  std::string published_title;
+  std::string published_artist;
   bool logged_first = false;
   bool logged_empty = false;
   bool logged_hold = false;
@@ -708,7 +713,7 @@ void worker_loop(SourceData *sd)
       logged_hold = false;
     }
 
-    if (decision.cleared || !current) {
+    if (decision.cleared || (!current && selector.current_source().empty())) {
       std::lock_guard<std::mutex> lock(sd->mutex);
       if (published && sd->browser) {
         std::string reason = "current candidate not accepted";
@@ -719,6 +724,8 @@ void worker_loop(SourceData *sd)
         publish(sd, "{}", true);
         trace("overlay: hide (" + reason + ", fade=" + std::to_string(options.fade_ms) + "ms)");
         published = false;
+        published_title.clear();
+        published_artist.clear();
       }
       sd->last_json.clear();
       last_publish_ms = 0;
@@ -731,6 +738,14 @@ void worker_loop(SourceData *sd)
              sd->service ? sd->service->backend_name() : "none");
         logged_empty = true;
       }
+    } else if (!current) {
+      // The selector is still holding the last source through its grace
+      // period, but the platform already dropped the session (a tab closed,
+      // or the player removed its session while a new page loads). Keep the
+      // frame on screen instead of hiding it instantly and showing it again
+      // a second later.
+      empty_since_ms = 0;
+      logged_empty = false;
     } else {
       empty_since_ms = 0;
       logged_empty = false;
@@ -754,12 +769,21 @@ void worker_loop(SourceData *sd)
       const int64_t now = steady_ms();
       const bool heartbeat = last_publish_ms == 0 || now - last_publish_ms >= kRepublishMs;
       const bool state_changed = identity != sd->last_json;
-      if ((state_changed || force_publish || heartbeat) && sd->browser) {
+      // The selector keeps the current source through the pause grace, so a
+      // second paused tab of the same app can become "the candidate" while the
+      // track on screen is still considered current. That stale metadata must
+      // not replace the frame; it hides when the grace runs out instead.
+      const bool stale_paused =
+          published && !decision.changed && current->status == PlaybackStatus::Paused &&
+          (current->title != published_title || current->artist != published_artist);
+      if (!stale_paused && (state_changed || force_publish || heartbeat) && sd->browser) {
         const bool was_published = published;
         publish(sd, json, false);
         sd->last_json = identity;
         last_publish_ms = now;
         published = true;
+        published_title = current->title;
+        published_artist = current->artist;
         selected_label = probe_label(*current);
         if (!was_published) {
           trace("overlay: show " + selected_label + " status=" +
