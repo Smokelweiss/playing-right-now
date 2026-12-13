@@ -330,14 +330,28 @@ class SmtcService final : public DetectionService {
       trace("audio snapshot begin");
       const auto audio = coreaudio::snapshot();
       trace("audio snapshot done");
+      if (std::getenv("PRN_TRACE")) {
+        for (const auto &app : audio)
+          std::fprintf(stderr, "[trace] audio pid=%d exe='%s' aumid='%s' peak=%d active=%d\n",
+                       app.pid, app.exe_name.c_str(), app.aumid.c_str(), app.peak,
+                       app.active ? 1 : 0);
+        std::fflush(stderr);
+      }
       for (auto &st : out) {
-        for (const auto &app : audio) {
-          if (matches_app(st.app_id, app)) {
-            st.pid = app.pid;
-            st.audio_level = app.peak;
-            break;
-          }
+        // Several processes can share one AUMID (two browser profiles), so the
+        // app's audio level is the loudest matching process, not the first one
+        // in enumeration order (that may be the silent profile).
+        const coreaudio::AppAudio *loudest = nullptr;
+        for (const auto &app : audio)
+          if (matches_app(st.app_id, app) && (!loudest || app.peak > loudest->peak))
+            loudest = &app;
+        if (loudest) {
+          st.pid = loudest->pid;
+          st.audio_level = loudest->peak;
         }
+        if (std::getenv("PRN_TRACE"))
+          std::fprintf(stderr, "[trace] match app='%s' pid=%d audio=%d\n", st.app_id.c_str(),
+                       st.pid, st.audio_level);
         if (st.title.empty())
           st.valid = false; // a session without media is not a candidate
         if (st.valid)
