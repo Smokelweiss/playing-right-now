@@ -408,6 +408,7 @@ void worker_loop(SourceData *sd)
     bool audible{false};
     bool audio_pending{false};
     int64_t audio_pending_since{0};
+    int64_t playing_since_ms{0};
   };
   std::map<std::string, ProbeState> probes;
   // Per app: the title and artist that were on screen last, see the
@@ -531,6 +532,8 @@ void worker_loop(SourceData *sd)
         probe.status = status_to_string(c.status);
         probe.allowed = allowed;
         probe.audible = audible;
+        if (c.status == PlaybackStatus::Playing)
+          probe.playing_since_ms = now;
         trace("candidate + " + describe(c));
       } else {
         const std::string status = status_to_string(c.status);
@@ -538,6 +541,10 @@ void worker_loop(SourceData *sd)
           trace("candidate status " + label + ": " + probe.status + " -> " + status + " (audio=" +
                 std::to_string(c.audio_level) + ")");
           probe.status = status;
+          // The session that just (re)started playing is the one Windows treats
+          // as current when two windows of the same app are active.
+          if (c.status == PlaybackStatus::Playing)
+            probe.playing_since_ms = now;
         }
         if (audible != probe.audible) {
           // Core Audio peaks flicker between tracks and during quiet passages;
@@ -629,6 +636,10 @@ void worker_loop(SourceData *sd)
           value += 2;
         return value;
       };
+      const auto started_at = [&](const NowPlayingState &st) {
+        const auto it = probes.find(probe_key(st));
+        return it == probes.end() ? 0 : it->second.playing_since_ms;
+      };
       std::map<std::string, std::size_t> keep;
       for (std::size_t i = 0; i < accepted.size(); ++i) {
         const auto it = keep.find(accepted[i].source_id);
@@ -637,8 +648,10 @@ void worker_loop(SourceData *sd)
           continue;
         }
         const NowPlayingState &held = accepted[it->second];
-        if (rank(accepted[i]) > rank(held) ||
-            (rank(accepted[i]) == rank(held) &&
+        const int mine = rank(accepted[i]), theirs = rank(held);
+        if (mine > theirs ||
+            (mine == theirs && started_at(accepted[i]) > started_at(held)) ||
+            (mine == theirs && started_at(accepted[i]) == started_at(held) &&
              accepted[i].updated_at_ms > held.updated_at_ms))
           it->second = i;
       }
