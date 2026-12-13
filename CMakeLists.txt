@@ -82,6 +82,7 @@ add_library(prn-core STATIC
   src/core/filter.cpp
   src/core/music_filter.cpp
   src/core/youtube_music.cpp
+  src/core/track_text.cpp
   src/core/json_lite.cpp
   src/core/http_client.cpp
   src/core/lookup_process.cpp

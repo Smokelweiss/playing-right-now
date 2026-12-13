@@ -16,6 +16,7 @@
 #include "core/filter.hpp"
 #include "core/music_filter.hpp"
 #include "core/selector.hpp"
+#include "core/track_text.hpp"
 #include "core/youtube_music.hpp"
 #include "platform_interface.hpp"
 
@@ -409,6 +410,9 @@ void worker_loop(SourceData *sd)
     int64_t audio_pending_since{0};
   };
   std::map<std::string, ProbeState> probes;
+  // Per app: the title and artist that were on screen last, see the
+  // canonicalisation in the poll loop.
+  std::map<std::string, std::pair<std::string, std::string>> canonical_titles;
 
   const auto probe_key = [](const NowPlayingState &st) {
     return st.source_id + "\x1f" + st.title + "\x1f" + st.artist;
@@ -466,10 +470,36 @@ void worker_loop(SourceData *sd)
     }
 
     const int64_t poll_started = steady_ms();
-    const auto candidates = sd->service->poll(steady_ms());
+    auto candidates = sd->service->poll(steady_ms());
     const int64_t poll_cost = steady_ms() - poll_started;
     if (poll_cost >= 500)
       trace("poll: took " + std::to_string(poll_cost) + " ms");
+
+    // Web players rewrite their media title while a page loads: the first
+    // report says "Never Gonna Give You Up (Official Video) (4K Remaster)"
+    // and a moment later "Never Gonna Give You Up (Official Music Video)".
+    // Without this canonicalisation the rewrite looks like a new track: the
+    // lookup runs again and the overlay restarts its entry animation. The last
+    // title that actually played per app is kept and reused while the new one
+    // is only another spelling of the same song.
+    for (auto &c : candidates) {
+      if (!c.valid || c.title.empty())
+        continue;
+      const auto known = canonical_titles.find(c.source_id);
+      const bool same_artist =
+          known != canonical_titles.end() &&
+          normalize_title(c.artist) == normalize_title(known->second.second);
+      if (known != canonical_titles.end() && same_artist &&
+          same_track_variant(c.title, known->second.first)) {
+        if (c.title != known->second.first)
+          trace("candidate title variant " + probe_label(c) + ": keeping '" +
+                known->second.first + "'");
+        c.title = known->second.first;
+        c.artist = known->second.second;
+      } else if (c.status == PlaybackStatus::Playing) {
+        canonical_titles[c.source_id] = {c.title, c.artist};
+      }
+    }
 
     const bool content_music = content == "music";
     std::map<std::string, bool> seen;

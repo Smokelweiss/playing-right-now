@@ -13,6 +13,7 @@
  */
 #include "platform_interface.hpp"
 
+#include "core/track_text.hpp"
 #include "platform/win/core_audio.hpp"
 
 #include <winrt/base.h>
@@ -238,8 +239,8 @@ class SmtcService final : public DetectionService {
           const auto media = session.TryGetMediaPropertiesAsync().get();
           trace("media props done");
           if (media) {
-            st.title = trim_ascii(winrt::to_string(media.Title()));
             st.artist = trim_ascii(winrt::to_string(media.Artist()));
+            st.title = strip_artist_prefix(trim_ascii(winrt::to_string(media.Title())), st.artist);
             st.album = trim_ascii(winrt::to_string(media.AlbumTitle()));
             st.album_artist = trim_ascii(winrt::to_string(media.AlbumArtist()));
             st.track_number = media.TrackNumber();

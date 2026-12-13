@@ -7,6 +7,7 @@
 
 #include "core/music_filter.hpp"
 #include "core/lookup_process.hpp"
+#include "core/track_text.hpp"
 #include "core/youtube_music.hpp"
 
 namespace {
@@ -146,6 +147,43 @@ PRN_TEST(youtube_title_normalization)
 {
   PRN_CHECK(prn::normalize_title("  Hallow  Ghost — Dragon Fighter! ") ==
             "hallow ghost dragon fighter");
+}
+
+PRN_TEST(track_title_drops_repeated_artist)
+{
+  // Web players put the artist in both SMTC fields; the overlay would render
+  // it twice. Only a leading "artist + separator" is removed.
+  PRN_CHECK(prn::strip_artist_prefix(
+                "Rick Astley - Never Gonna Give You Up (Official Video) (4K Remaster)",
+                "Rick Astley") == "Never Gonna Give You Up (Official Video) (4K Remaster)");
+  PRN_CHECK(prn::strip_artist_prefix("Rick Astley \u2014 Never Gonna Give You Up",
+                                     "rick astley") == "Never Gonna Give You Up");
+  PRN_CHECK(prn::strip_artist_prefix("Rick Astley: Keep Singing", "Rick Astley") ==
+            "Keep Singing");
+
+  // The artist is not a prefix of the title: nothing is removed.
+  PRN_CHECK(prn::strip_artist_prefix("Vampyress - Order of the Dragon (full EP, 2021)",
+                                     "DEATH FETISH") ==
+            "Vampyress - Order of the Dragon (full EP, 2021)");
+  // Without a separator the word after the artist is part of the title.
+  PRN_CHECK(prn::strip_artist_prefix("Rick Astley Never Gonna Give You Up",
+                                     "Rick Astley") == "Rick Astley Never Gonna Give You Up");
+  PRN_CHECK(prn::strip_artist_prefix("Song", "Artist") == "Song");
+}
+
+PRN_TEST(track_title_variants_stay_one_track)
+{
+  // The exact rewrite LibreWolf reported while loading: same song, different
+  // release words. Treating it as a new track restarted the entry animation.
+  PRN_CHECK(prn::same_track_variant(
+      "Never Gonna Give You Up (Official Video) (4K Remaster)",
+      "Never Gonna Give You Up (Official Music Video)"));
+  // Release words only: the visible title is identical.
+  PRN_CHECK(prn::same_track_variant("Song (Official Lyric Video)", "Song (Audio)"));
+
+  // Different songs of one release are never merged.
+  PRN_CHECK(!prn::same_track_variant("Song Part 1", "Song Part 2"));
+  PRN_CHECK(!prn::same_track_variant("Kino - Gruppa Krovi", "Kino - Zvezda"));
 }
 
 PRN_TEST(youtube_search_results_match_by_title)

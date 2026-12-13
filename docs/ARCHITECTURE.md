@@ -223,6 +223,15 @@ widget: themes centre their content instead of anchoring it to a screen corner,
 and the scene item can be dragged anywhere. Changing the size updates the
 browser source in place.
 
+Titles are cleaned before they reach the overlay. Web players repeat the
+artist in both SMTC fields (`Artist - Title` with artist `Artist`), so a
+leading `Artist - ` is removed when the rest is still a title. Players also
+rewrite their media title while a page loads (`(Official Video) (4K Remaster)`
+becomes `(Official Music Video)`); such a rewrite is recognisably the same
+song, so the title that is already on screen is kept instead of treating it
+as a new track. Without that, the lookup ran again and the theme restarted
+its entry animation.
+
 Publishing is change-driven: only the visible identity (source, status, title,
 artist, album, artwork, options) counts as a change. `positionMs` and
 `updatedAtMs` change on every poll and are excluded, otherwise the browser
