@@ -165,6 +165,12 @@ PRN_TEST(track_title_drops_repeated_artist)
   PRN_CHECK(prn::strip_artist_prefix("Vampyress - Order of the Dragon (full EP, 2021)",
                                      "DEATH FETISH") ==
             "Vampyress - Order of the Dragon (full EP, 2021)");
+  // A raw word may normalise to several: "Jay-Z" -> "jay z".
+  PRN_CHECK(prn::strip_artist_prefix("Jay-Z - 99 Problems", "Jay-Z") == "99 Problems");
+  PRN_CHECK(prn::strip_artist_prefix("AC/DC - Thunderstruck", "AC/DC") == "Thunderstruck");
+  // The separator may be glued to the last artist word.
+  PRN_CHECK(prn::strip_artist_prefix("Rick Astley- Never Gonna Give You Up",
+                                     "Rick Astley") == "Never Gonna Give You Up");
   // Without a separator the word after the artist is part of the title.
   PRN_CHECK(prn::strip_artist_prefix("Rick Astley Never Gonna Give You Up",
                                      "Rick Astley") == "Rick Astley Never Gonna Give You Up");
@@ -184,6 +190,11 @@ PRN_TEST(track_title_variants_stay_one_track)
   // Different songs of one release are never merged.
   PRN_CHECK(!prn::same_track_variant("Song Part 1", "Song Part 2"));
   PRN_CHECK(!prn::same_track_variant("Kino - Gruppa Krovi", "Kino - Zvezda"));
+  // Long titles: the old 70 % overlap rule collapsed "Part 1" and "Part 2".
+  PRN_CHECK(!prn::same_track_variant(
+      "Now You're Gone - Part 1", "Now You're Gone - Part 2"));
+  PRN_CHECK(!prn::same_track_variant(
+      "Symphony No. 5 in C Minor", "Symphony No. 9 in D Minor"));
 }
 
 PRN_TEST(youtube_search_results_match_by_title)

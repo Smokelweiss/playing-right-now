@@ -130,12 +130,17 @@ std::string strip_artist_prefix(const std::string &title, const std::string &art
       return title;
     const std::vector<std::string> word_norm =
         words_of(normalize_title(title.substr(word_start, pos - word_start)));
-    if (word_norm.size() != 1 || word_norm[0] != artist_words[artist_index])
+    if (word_norm.empty() || word_norm.size() > artist_words.size() - artist_index)
       return title;
+    // One raw word can normalise to several ("Jay-Z" -> "jay z"), so match a
+    // slice of the artist, not one word.
+    for (std::size_t offset = 0; offset < word_norm.size(); ++offset)
+      if (word_norm[offset] != artist_words[artist_index + offset])
+        return title;
     const char last = title[pos - 1];
-    if (last == ':' || last == '|' || last == '~')
+    if (last == ':' || last == '|' || last == '~' || last == '-')
       separator_consumed = true;
-    ++artist_index;
+    artist_index += word_norm.size();
   }
 
   std::size_t rest = pos;
@@ -162,21 +167,12 @@ bool same_track_variant(const std::string &title_a, const std::string &title_b)
   if (words_a.empty() || words_b.empty())
     return false;
 
-  // Equal after release words and years are removed: same song.
-  if (words_a == words_b)
-    return true;
-
-  // Word order or a trailing "(from the movie…)" may still differ. Require a
-  // strong overlap on long titles only, so "Song Part 1" and "Song Part 2"
-  // never collapse into one track.
-  if (words_a.size() < 5 || words_b.size() < 5)
-    return false;
-  std::size_t shared = 0;
-  for (const auto &word : words_a)
-    if (std::find(words_b.begin(), words_b.end(), word) != words_b.end())
-      ++shared;
-  const std::size_t longest = std::max(words_a.size(), words_b.size());
-  return shared >= 5 && shared * 10 >= longest * 7;
+  // Only release words and their order may differ ("… (Official Video) (4K
+  // Remaster)" vs "… (Official Music Video)"). Anything else — a different
+  // word, an added number, a missing one — is treated as another track: a
+  // false "same song" keeps the old title (and the old lookup) on screen
+  // indefinitely, which is far worse than one extra lookup.
+  return std::is_permutation(words_a.begin(), words_a.end(), words_b.begin(), words_b.end());
 }
 
 } // namespace prn
