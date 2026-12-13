@@ -36,6 +36,13 @@ Selector::Selector(SelectorConfig config) : config_(config) {}
 
 void Selector::set_pin(const std::string &pin) { pin_ = pin; }
 void Selector::set_ignore(const std::string &ignore) { ignore_ = ignore; }
+void Selector::clear()
+{
+  current_.clear();
+  leader_.clear();
+  leader_since_ms_ = 0;
+  current_last_active_ms_ = 0;
+}
 
 int Selector::score(const NowPlayingState &st, int64_t now_ms) const
 {

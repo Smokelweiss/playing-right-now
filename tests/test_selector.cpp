@@ -59,6 +59,17 @@ PRN_TEST(selector_keeps_paused_source_within_grace)
   PRN_CHECK(selector.current_source().empty());
 }
 
+PRN_TEST(selector_clear_drops_current_source)
+{
+  prn::Selector selector;
+  selector.update({make("a", prn::PlaybackStatus::Playing, 40, 100)}, 100);
+  PRN_CHECK(selector.current_source() == "a");
+  selector.clear();
+  PRN_CHECK(selector.current_source().empty());
+  const auto d = selector.update({}, 500);
+  PRN_CHECK(!d.changed);
+}
+
 PRN_TEST(selector_clear_after_stop_grace)
 {
   prn::Selector selector;

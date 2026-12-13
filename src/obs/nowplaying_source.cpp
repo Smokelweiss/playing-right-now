@@ -393,6 +393,8 @@ void worker_loop(SourceData *sd)
   std::string looked_up_title;
   std::string selected_label;
   std::string logged_content;
+  std::string last_filter;
+  std::string last_content;
 
   // Transition-only diagnostics: the overlay behaviour is a chain of
   // timestamps (what the platform reports -> what the filter accepts -> what
@@ -470,6 +472,8 @@ void worker_loop(SourceData *sd)
   {
     std::lock_guard<std::mutex> lock(sd->mutex);
     logged_content = sd->content;
+    last_filter = sd->source_filter;
+    last_content = sd->content;
     trace("worker: start content=" + sd->content + " filter='" + sd->source_filter + "' poll=" +
           std::to_string(sd->poll_interval) + "ms fade=" + std::to_string(sd->options.fade_ms) + "ms");
   }
@@ -491,6 +495,15 @@ void worker_loop(SourceData *sd)
     if (content != logged_content) {
       trace("worker: content -> " + content);
       logged_content = content;
+    }
+    if (filter != last_filter || content != last_content) {
+      // The visible source may have been allowed only by the old filter. Drop
+      // it at once instead of keeping it for a grace period the user did not
+      // ask for.
+      last_filter = filter;
+      last_content = content;
+      selector.clear();
+      trace("worker: filter/content changed, selector cleared");
     }
 
     const int64_t poll_started = steady_ms();

@@ -51,6 +51,9 @@ class Selector {
   // Pin wins over scoring; empty string unpins. "!id" ignores the source.
   void set_pin(const std::string &pin);
   void set_ignore(const std::string &ignore);
+  // Forget the current source and any pending challenger. Used when the user
+  // changes a filter that may have allowed the visible source.
+  void clear();
   const std::string &current_source() const { return current_; }
   const SelectorConfig &config() const { return config_; }
 
