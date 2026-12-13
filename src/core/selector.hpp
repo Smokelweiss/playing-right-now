@@ -52,6 +52,7 @@ class Selector {
   void set_pin(const std::string &pin);
   void set_ignore(const std::string &ignore);
   const std::string &current_source() const { return current_; }
+  const SelectorConfig &config() const { return config_; }
 
  private:
   int score(const NowPlayingState &st, int64_t now_ms) const;

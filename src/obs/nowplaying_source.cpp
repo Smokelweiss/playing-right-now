@@ -406,6 +406,7 @@ void worker_loop(SourceData *sd)
   };
 
   struct ProbeState {
+    std::string source_id;
     std::string label;
     std::string status;
     std::string music;
@@ -423,6 +424,19 @@ void worker_loop(SourceData *sd)
   // last logged it. A paused web player repeats its last title on every poll,
   // so without this the trace would repeat one line forever.
   std::map<std::string, std::string> logged_variants;
+  // Per app: the probe key that won the duplicate-session tie-break last time,
+  // so an unstable enumeration order cannot flip the overlay between two
+  // equally plausible browser windows.
+  std::map<std::string, std::string> dedupe_winner;
+  // When the frame on screen last belonged to a playing track, and the
+  // filter/content that was in force then. A browser that drops its session
+  // between two tracks returns only after ~2.7 s; holding the frame through
+  // the pause grace avoids a hide/show blink. A filter or content change must
+  // hide immediately, so those are compared too.
+  int64_t last_playing_ms = 0;
+  std::string visible_filter;
+  std::string visible_content;
+  bool logged_handoff = false;
 
   const auto probe_key = [](const NowPlayingState &st) {
     return st.source_id + "\x1f" + st.title + "\x1f" + st.artist;
@@ -533,6 +547,7 @@ void worker_loop(SourceData *sd)
       seen[key] = true;
 
       if (inserted.second) {
+        probe.source_id = c.source_id;
         probe.label = label;
         probe.status = status_to_string(c.status);
         probe.allowed = allowed;
@@ -634,16 +649,13 @@ void worker_loop(SourceData *sd)
 
     // One app can expose several SMTC sessions at once (two browser windows or
     // two profiles) and Windows only tells us their shared AUMID. Keep the
-    // session that is actually playing and audible; otherwise the selector,
-    // the trace and the overlay would each pick a different one of them.
+    // session that is actually playing; otherwise the selector, the trace and
+    // the overlay would each pick a different one of them.
     if (accepted.size() > 1) {
       const auto rank = [](const NowPlayingState &st) {
-        int value = st.status == PlaybackStatus::Playing ? 4 : 0;
-        if (st.status == PlaybackStatus::Paused)
-          value += 1;
-        if (st.audio_level > 8)
-          value += 2;
-        return value;
+        if (st.status == PlaybackStatus::Playing)
+          return 4;
+        return st.status == PlaybackStatus::Paused ? 1 : 0;
       };
       const auto started_at = [&](const NowPlayingState &st) {
         const auto it = probes.find(probe_key(st));
@@ -658,16 +670,36 @@ void worker_loop(SourceData *sd)
         }
         const NowPlayingState &held = accepted[it->second];
         const int mine = rank(accepted[i]), theirs = rank(held);
-        if (mine > theirs ||
-            (mine == theirs && started_at(accepted[i]) > started_at(held)) ||
-            (mine == theirs && started_at(accepted[i]) == started_at(held) &&
-             accepted[i].updated_at_ms > held.updated_at_ms))
+        bool take = mine > theirs;
+        if (!take && mine == theirs) {
+          const int64_t mine_since = started_at(accepted[i]);
+          const int64_t theirs_since = started_at(held);
+          take = mine_since > theirs_since;
+          if (!take && mine_since == theirs_since) {
+            // Windows enumerates these sessions in no stable order and the
+            // same AUMID shares one audio level, so nothing else separates
+            // them: stick to the session that is already on screen instead of
+            // flipping on every poll.
+            const auto winner = dedupe_winner.find(accepted[i].source_id);
+            if (winner != dedupe_winner.end()) {
+              if (probe_key(accepted[i]) == winner->second)
+                take = true;
+              else if (probe_key(held) != winner->second)
+                take = accepted[i].updated_at_ms > held.updated_at_ms;
+            } else {
+              take = accepted[i].updated_at_ms > held.updated_at_ms;
+            }
+          }
+        }
+        if (take)
           it->second = i;
       }
       std::vector<NowPlayingState> unique;
       unique.reserve(keep.size());
-      for (const auto &entry : keep)
+      for (const auto &entry : keep) {
         unique.push_back(accepted[entry.second]);
+        dedupe_winner[accepted[entry.second].source_id] = probe_key(accepted[entry.second]);
+      }
       accepted.swap(unique);
     }
 
@@ -680,7 +712,22 @@ void worker_loop(SourceData *sd)
       if (it == probes.end())
         continue;
       trace("candidate - " + it->second.label);
+      const std::string source_id = it->second.source_id;
       probes.erase(it);
+      // The cached spelling only describes a session that is still known; a
+      // new video opened later must run its own lookup instead of inheriting
+      // an old title.
+      bool still_known = false;
+      for (const auto &entry : probes)
+        if (entry.second.source_id == source_id) {
+          still_known = true;
+          break;
+        }
+      if (!still_known) {
+        canonical_titles.erase(source_id);
+        logged_variants.erase(source_id);
+        dedupe_winner.erase(source_id);
+      }
     }
 
     const auto decision = selector.update(accepted, steady_ms());
@@ -719,28 +766,56 @@ void worker_loop(SourceData *sd)
 
     if (decision.cleared || (!current && selector.current_source().empty())) {
       std::lock_guard<std::mutex> lock(sd->mutex);
-      if (published && sd->browser) {
-        std::string reason = "current candidate not accepted";
-        if (decision.cleared)
-          reason = "selector cleared";
-        else if (accepted.empty())
-          reason = "accepted empty (selector holds '" + selector.current_source() + "')";
-        publish(sd, "{}", true);
-        trace("overlay: hide (" + reason + ", fade=" + std::to_string(options.fade_ms) + "ms)");
-        published = false;
-        published_title.clear();
-        published_artist.clear();
-      }
-      sd->last_json.clear();
-      last_publish_ms = 0;
-
       const int64_t now = steady_ms();
-      if (empty_since_ms == 0)
-        empty_since_ms = now;
-      if (!logged_empty && now - empty_since_ms >= 5000) {
-        blog(LOG_INFO, "[playing-right-now] no playable media detected yet (backend: %s)",
-             sd->service ? sd->service->backend_name() : "none");
-        logged_empty = true;
+      bool still_reported = false;
+      for (const auto &c : accepted)
+        if (c.valid && c.title == published_title && c.artist == published_artist) {
+          still_reported = true;
+          break;
+        }
+      // A browser drops its media session between two tracks and installs the
+      // next one ~2.7 s later. Hiding at the stop grace would blink the overlay
+      // off and on for that whole gap, so the frame is held for the pause grace
+      // when the session vanished while the published track was still playing.
+      // A track that is still reported (stopped or paused at its end), a
+      // non-browser source, or a filter/content change hides immediately.
+      const bool handoff =
+          published && sd->browser && !still_reported && !published_title.empty() &&
+          last_playing_ms > 0 &&
+          now - last_playing_ms < selector.config().pause_grace_ms &&
+          filter == visible_filter && content == visible_content;
+      if (handoff) {
+        if (!logged_handoff) {
+          trace("overlay: hold " + selected_label + " (session gone for " +
+                std::to_string(now - last_playing_ms) + " ms)");
+          logged_handoff = true;
+        }
+        empty_since_ms = 0;
+        logged_empty = false;
+      } else {
+        if (published && sd->browser) {
+          std::string reason = "current candidate not accepted";
+          if (decision.cleared)
+            reason = "selector cleared";
+          else if (accepted.empty())
+            reason = "accepted empty (selector holds '" + selector.current_source() + "')";
+          publish(sd, "{}", true);
+          trace("overlay: hide (" + reason + ", fade=" + std::to_string(options.fade_ms) + "ms)");
+          published = false;
+          published_title.clear();
+          published_artist.clear();
+        }
+        sd->last_json.clear();
+        last_publish_ms = 0;
+        logged_handoff = false;
+
+        if (empty_since_ms == 0)
+          empty_since_ms = now;
+        if (!logged_empty && now - empty_since_ms >= 5000) {
+          blog(LOG_INFO, "[playing-right-now] no playable media detected yet (backend: %s)",
+               sd->service ? sd->service->backend_name() : "none");
+          logged_empty = true;
+        }
       }
     } else if (!current) {
       // The selector is still holding the last source through its grace
@@ -753,6 +828,16 @@ void worker_loop(SourceData *sd)
     } else {
       empty_since_ms = 0;
       logged_empty = false;
+      const int64_t now = steady_ms();
+      if (published && current->title == published_title &&
+          current->artist == published_artist && current->status == PlaybackStatus::Playing) {
+        // Remember when the frame on screen was last a playing track, and the
+        // filter that allowed it; see the hand-off hold below.
+        last_playing_ms = now;
+        visible_filter = filter;
+        visible_content = content;
+        logged_handoff = false;
+      }
       if (options.artwork) {
         if (artwork_raw != current->artwork_uri || artwork_escaped.empty()) {
           artwork_raw = current->artwork_uri;
@@ -770,7 +855,6 @@ void worker_loop(SourceData *sd)
       const std::string identity =
           build_state_json(*current, options, artwork_escaped, false);
       std::lock_guard<std::mutex> lock(sd->mutex);
-      const int64_t now = steady_ms();
       const bool heartbeat = last_publish_ms == 0 || now - last_publish_ms >= kRepublishMs;
       const bool state_changed = identity != sd->last_json;
       // The selector keeps the current source through the pause grace, so a
@@ -780,6 +864,14 @@ void worker_loop(SourceData *sd)
       const bool stale_paused =
           published && !decision.changed && current->status == PlaybackStatus::Paused &&
           (current->title != published_title || current->artist != published_artist);
+      // A browser reload that happens while a stale paused candidate is held
+      // still has to get the frame back; republish the identity already on
+      // screen instead of the foreign track.
+      if (stale_paused && force_publish && sd->browser && !sd->last_json.empty()) {
+        publish(sd, sd->last_json, false);
+        last_publish_ms = now;
+        trace("overlay: republish " + selected_label);
+      }
       if (!stale_paused && (state_changed || force_publish || heartbeat) && sd->browser) {
         const bool was_published = published;
         publish(sd, json, false);
@@ -788,6 +880,11 @@ void worker_loop(SourceData *sd)
         published = true;
         published_title = current->title;
         published_artist = current->artist;
+        if (current->status == PlaybackStatus::Playing) {
+          last_playing_ms = now;
+          visible_filter = filter;
+          visible_content = content;
+        }
         selected_label = probe_label(*current);
         if (!was_published) {
           trace("overlay: show " + selected_label + " status=" +
