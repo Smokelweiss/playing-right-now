@@ -145,9 +145,9 @@ Switching rules:
   never published over it; the overlay either updates to a playing track or
   hides when the grace ends. A browser-source reload that lands in that window
   still gets the frame on screen republished.
-- Changing the app filter or the content type clears the selector immediately,
-  so a source that the new filter excludes disappears at the next poll instead
-  of lingering through a grace window.
+- Changing the app filter or the content type drops the selector at once only
+  when the new settings reject the source on screen; a source they still allow
+  keeps its pause grace and switch hysteresis.
 - No playable candidates → `obsNowPlayingClear`.
 
 The selector is pure logic with an injected clock, covered by unit tests.
