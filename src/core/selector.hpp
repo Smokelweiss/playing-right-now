@@ -30,8 +30,8 @@ struct SelectorConfig {
   int32_t audio_threshold = 8;
   int32_t fresh_metadata_ms = 15000;
   int32_t switch_hold_ms = 1500;
-  int32_t pause_grace_ms = 5000;
-  int32_t stop_grace_ms = 3000;
+  int32_t pause_grace_ms = 1500;
+  int32_t stop_grace_ms = 800;
   int32_t lead_margin = 2;
 };
 
