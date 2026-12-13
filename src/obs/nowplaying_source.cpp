@@ -543,8 +543,12 @@ void worker_loop(SourceData *sd)
       } else {
         const std::string status = status_to_string(c.status);
         if (status != probe.status) {
+          std::string extra;
+          if (c.duration_ms > 0)
+            extra = " pos=" + std::to_string(c.position_ms / 1000) + "s/" +
+                    std::to_string(c.duration_ms / 1000) + "s";
           trace("candidate status " + label + ": " + probe.status + " -> " + status + " (audio=" +
-                std::to_string(c.audio_level) + ")");
+                std::to_string(c.audio_level) + ")" + extra);
           probe.status = status;
           // The session that just (re)started playing is the one Windows treats
           // as current when two windows of the same app are active.
