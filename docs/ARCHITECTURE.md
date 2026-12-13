@@ -57,6 +57,11 @@ session. Core Audio (`IAudioSessionManager2` →
 `IAudioMeterInformation::GetPeakValue`) provides the audio level per process. It
 is exposed as `audio_level` (0–100) and fed into the selector score.
 
+Windows can report several sessions for one AUMID (two windows or profiles of
+the same browser) and exposes no per-session id. The worker keeps one candidate
+per app: playing and audible wins, and a tie goes to the session that started
+playing last, so the selected track never depends on enumeration order.
+
 The two sides name an app differently: SMTC reports an AppUserModelID, Core
 Audio reports a process id and its executable name. Browsers report an opaque
 AUMID (Firefox and LibreWolf both do), so a name comparison never attaches their
@@ -123,7 +128,13 @@ Switching rules:
   blink the overlay off and on. A track paused at its very end
   (`positionMs >= durationMs - 1000`) counts as finished and skips this grace.
 - When it stops (or a non-playing source disappears), the overlay clears after
-  `stop_grace_ms` (0.8 s).
+  `stop_grace_ms` (0.8 s). If the platform drops the session while the frame is
+  visible, the worker keeps the frame through that grace instead of hiding it
+  instantly and showing it again when the next page loads.
+- A browser can expose the media session of another paused tab under the same
+  AUMID. A paused candidate whose title differs from the frame on screen is
+  never published over it; the overlay either updates to a playing track or
+  hides when the grace ends.
 - No playable candidates → `obsNowPlayingClear`.
 
 The selector is pure logic with an injected clock, covered by unit tests.
