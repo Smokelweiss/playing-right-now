@@ -84,9 +84,9 @@ Bundled themes:
 | Theme | Look |
 | --- | --- |
 | `default` | Artwork card with title, artist, album, progress |
-| `minimal` | Single transparent line: "Artist — Title" |
-| `ticker` | Scrolling marquee for narrow overlays |
-| `square` | Square album-art tile with corner caption |
+| `minimal` | Single transparent line: "Artist — Title", scrolls when long |
+| `ticker` | Full-width scrolling marquee for narrow overlays |
+| `square` | Square album-art tile with a caption that scrolls long lines |
 
 ## Privacy
 

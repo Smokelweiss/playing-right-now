@@ -92,6 +92,19 @@
     text-overflow: ellipsis;
     margin-top: clamp(2px, 1.2vh, 4px);
   }
+  /* Long lines scroll instead of being cut off with an ellipsis. */
+  .title > span, .artist > span, .album > span {
+    display: inline-block;
+    white-space: nowrap;
+  }
+  .title > span.runs, .artist > span.runs, .album > span.runs {
+    animation: marquee var(--dur, 10s) ease-in-out infinite;
+  }
+  @keyframes marquee {
+    0%, 8% { transform: translateX(0); }
+    50%, 58% { transform: translateX(calc(-1 * var(--shift, 0px))); }
+    100% { transform: translateX(0); }
+  }
   .progress {
     position: absolute;
     left: 0;
@@ -129,9 +142,9 @@
       <span class="placeholder">&#9835;</span>
     </div>
     <div class="caption">
-      <div class="title" id="title"></div>
-      <div class="artist" id="artist"></div>
-      <div class="album hidden" id="album"></div>
+      <div class="title" id="title"><span id="title-text"></span></div>
+      <div class="artist" id="artist"><span id="artist-text"></span></div>
+      <div class="album hidden" id="album"><span id="album-text"></span></div>
     </div>
     <div class="progress hidden" id="progress"><div class="bar" id="bar"></div></div>
   </div>
@@ -145,13 +158,37 @@
   var title = document.getElementById("title");
   var artist = document.getElementById("artist");
   var album = document.getElementById("album");
+  var titleText = document.getElementById("title-text");
+  var artistText = document.getElementById("artist-text");
+  var albumText = document.getElementById("album-text");
   var progress = document.getElementById("progress");
   var bar = document.getElementById("bar");
   var stage = document.querySelector(".stage");
 
   var position = 0, duration = 0, playing = false, since = 0;
   var lastArt = null;
+  var lastKey = null;
   var lastUpdateAt = 0;
+
+  // Scroll only lines that do not fit. Everything else stays still, so a
+  // republish every two seconds never restarts an animation mid-cycle.
+  function fitLine(box, line) {
+    line.classList.remove("runs");
+    var shift = line.scrollWidth - box.clientWidth;
+    if (shift > 1) {
+      line.style.setProperty("--shift", shift + "px");
+      line.style.setProperty("--dur", Math.max(6, shift / 45 + 4) + "s");
+      line.classList.add("runs");
+    }
+  }
+
+  function fitCaption() {
+    fitLine(title, titleText);
+    if (!artist.classList.contains("hidden"))
+      fitLine(artist, artistText);
+    if (!album.classList.contains("hidden"))
+      fitLine(album, albumText);
+  }
 
   function applyFade(options) {
     var ms = Number(options && options.fadeMs);
@@ -191,11 +228,19 @@
     duration = Number(d.durationMs) || 0;
     since = performance.now();
 
-    title.textContent = d.title || "";
-    artist.textContent = d.artist || "";
-    artist.classList.toggle("hidden", !d.artist);
-    album.textContent = d.album || "";
-    album.classList.toggle("hidden", !(options.album !== false && d.album));
+    // Rebuild the caption only when its text changes; position updates arrive
+    // every two seconds and must not reset the marquees.
+    var key = [d.title || "", d.artist || "",
+               options.album !== false ? (d.album || "") : ""].join("\u0000");
+    if (key !== lastKey) {
+      lastKey = key;
+      titleText.textContent = d.title || "";
+      artistText.textContent = d.artist || "";
+      albumText.textContent = options.album !== false ? (d.album || "") : "";
+      artist.classList.toggle("hidden", !d.artist);
+      album.classList.toggle("hidden", !(options.album !== false && d.album));
+      fitCaption();
+    }
 
     if (options.artwork !== false && d.artwork) {
       if (d.artwork !== lastArt) {
@@ -217,6 +262,7 @@
   function onClear() {
     tile.classList.remove("on");
     lastArt = null;
+    lastKey = null;
     lastUpdateAt = 0;
     bar.style.width = "0%";
   }
@@ -240,6 +286,10 @@
 
   window.addEventListener("obsNowPlayingUpdate", onUpdate);
   window.addEventListener("obsNowPlayingClear", onClear);
+  window.addEventListener("resize", function () {
+    if (lastKey !== null)
+      fitCaption();
+  });
   requestAnimationFrame(frame);
 })();
 </script>

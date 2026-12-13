@@ -60,7 +60,20 @@
     line-height: 1.15;
     white-space: nowrap;
     overflow: hidden;
-    text-overflow: ellipsis;
+    min-width: 0;
+  }
+  .marquee {
+    display: inline-block;
+    white-space: nowrap;
+  }
+  /* Long titles scroll instead of being cut off with an ellipsis. */
+  .marquee.scrolling {
+    animation: marquee var(--dur, 10s) ease-in-out infinite;
+  }
+  @keyframes marquee {
+    0%, 8% { transform: translateX(0); }
+    50%, 58% { transform: translateX(calc(-1 * var(--shift, 0px))); }
+    100% { transform: translateX(0); }
   }
   .artist { color: #a5f3fc; }
   .sep { color: #64748b; margin: 0 .35em; }
@@ -70,7 +83,7 @@
 <div class="stage">
   <div class="line" id="line">
     <span class="dot" id="dot"></span>
-    <span class="text" id="text"></span>
+    <span class="text" id="text"><span class="marquee" id="marquee"></span></span>
   </div>
 </div>
 <script>
@@ -79,7 +92,9 @@
   var line = document.getElementById("line");
   var dot = document.getElementById("dot");
   var text = document.getElementById("text");
+  var marquee = document.getElementById("marquee");
   var stage = document.querySelector(".stage");
+  var lastKey = null;
   var lastUpdateAt = 0;
 
   // The hide animation length comes from the source properties.
@@ -117,31 +132,51 @@
     applyAnchor(options);
     lastUpdateAt = Date.now();
 
-    text.textContent = "";
-    if (d.artist) {
-      var artist = document.createElement("span");
-      artist.className = "artist";
-      artist.textContent = d.artist;
-      text.appendChild(artist);
-      var sep = document.createElement("span");
-      sep.className = "sep";
-      sep.textContent = "\u2014";
-      text.appendChild(sep);
-    }
-    var title = document.createElement("span");
-    title.textContent = d.title || "";
-    text.appendChild(title);
-    if (options.source !== false && d.appName) {
-      var app = document.createElement("span");
-      app.className = "sep";
-      app.textContent = "\u00b7 " + String(d.appName).replace(/\.exe$/i, "");
-      text.appendChild(app);
+    // Rebuild only when the text changes: republishing every two seconds must
+    // not restart the marquee from the beginning.
+    var key = [d.artist || "", d.title || "",
+               options.source !== false ? (d.appName || "") : ""].join("\u0000");
+    if (key !== lastKey) {
+      lastKey = key;
+      marquee.textContent = "";
+      if (d.artist) {
+        var artist = document.createElement("span");
+        artist.className = "artist";
+        artist.textContent = d.artist;
+        marquee.appendChild(artist);
+        var sep = document.createElement("span");
+        sep.className = "sep";
+        sep.textContent = "\u2014";
+        marquee.appendChild(sep);
+      }
+      var title = document.createElement("span");
+      title.textContent = d.title || "";
+      marquee.appendChild(title);
+      if (options.source !== false && d.appName) {
+        var app = document.createElement("span");
+        app.className = "sep";
+        app.textContent = "\u00b7 " + String(d.appName).replace(/\.exe$/i, "");
+        marquee.appendChild(app);
+      }
+      updateMarquee();
     }
     dot.classList.toggle("paused", d.playing !== true);
     line.classList.add("on");
   }
 
+  // Scroll only what does not fit; the rest stays centred and static.
+  function updateMarquee() {
+    marquee.classList.remove("scrolling");
+    var shift = marquee.scrollWidth - text.clientWidth;
+    if (shift > 1) {
+      marquee.style.setProperty("--shift", shift + "px");
+      marquee.style.setProperty("--dur", Math.max(6, shift / 55 + 4) + "s");
+      marquee.classList.add("scrolling");
+    }
+  }
+
   function onClear() {
+    lastKey = null;
     lastUpdateAt = 0;
     line.classList.remove("on");
   }
@@ -157,6 +192,10 @@
 
   window.addEventListener("obsNowPlayingUpdate", onUpdate);
   window.addEventListener("obsNowPlayingClear", onClear);
+  window.addEventListener("resize", function () {
+    if (lastKey !== null)
+      updateMarquee();
+  });
 })();
 </script>
 </body>

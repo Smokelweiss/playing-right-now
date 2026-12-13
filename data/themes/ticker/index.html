@@ -43,19 +43,6 @@
     transition: opacity var(--fade) ease, transform var(--fade) ease;
   }
   .bar.on { opacity: 1; transform: none; }
-  .tag {
-    flex: 0 0 auto;
-    padding: 0 clamp(10px, 4vh, 22px);
-    height: 100%;
-    display: flex;
-    align-items: center;
-    color: #0b1220;
-    background: linear-gradient(90deg, #67e8f9, #a78bfa);
-    font-size: clamp(9px, 7vh, 15px);
-    font-weight: 800;
-    letter-spacing: .16em;
-    text-transform: uppercase;
-  }
   .viewport {
     position: relative;
     flex: 1 1 auto;
@@ -94,7 +81,6 @@
 <body>
 <div class="stage">
   <div class="bar" id="bar">
-    <div class="tag" id="tag">Now playing</div>
     <div class="viewport" id="viewport">
       <div class="track" id="track">
         <span class="eq"><i></i><i></i><i></i></span><span id="label"></span>
@@ -109,7 +95,6 @@
   var track = document.getElementById("track");
   var label = document.getElementById("label");
   var viewport = document.getElementById("viewport");
-  var tag = document.getElementById("tag");
   var stage = document.querySelector(".stage");
   var lastData = null;
   var lastUpdateAt = 0;
@@ -142,8 +127,32 @@
     stage.style.justifyContent = pair[1];
   }
 
+  // Restart the marquee only when the text changes. The plugin republishes
+  // every two seconds and rebuilding the label on each update would jump the
+  // scrolling content back to the start.
+  var lastKey = null;
+
+  function updateLayout() {
+    track.classList.remove("scrolling");
+    var width = track.scrollWidth;
+    var visible = viewport.clientWidth;
+    if (width > visible) {
+      // Start at the right edge and leave the viewport completely before the
+      // next cycle, so both ends stay readable.
+      track.style.setProperty("--start", visible + "px");
+      track.style.setProperty("--end", "-" + width + "px");
+      track.style.setProperty("--duration", Math.max(10, width / 55) + "s");
+      track.classList.add("scrolling");
+    }
+  }
+
   function rebuild(data) {
     var options = data.options || {};
+    var key = [data.artist || "", data.title || "",
+               options.source !== false ? (data.appName || "") : ""].join("\u0000");
+    if (key === lastKey)
+      return;
+    lastKey = key;
     label.textContent = "";
     if (data.artist) {
       var a = document.createElement("span");
@@ -164,19 +173,7 @@
       app.textContent = "\u00b7 " + String(data.appName).replace(/\.exe$/i, "");
       label.appendChild(app);
     }
-    tag.textContent = data.playing === true ? "Now playing" : "Paused";
-
-    // Start the marquee from the right edge when the text is wider than the
-    // viewport, otherwise show it statically.
-    track.classList.remove("scrolling");
-    var width = track.scrollWidth;
-    var visible = viewport.clientWidth;
-    if (width > visible) {
-      track.style.setProperty("--start", visible + "px");
-      track.style.setProperty("--end", "-" + width + "px");
-      track.style.setProperty("--duration", Math.max(10, width / 55) + "s");
-      track.classList.add("scrolling");
-    }
+    updateLayout();
   }
 
   function onUpdate(event) {
@@ -192,6 +189,7 @@
 
   function onClear() {
     lastData = null;
+    lastKey = null;
     lastUpdateAt = 0;
     bar.classList.remove("on");
   }
@@ -207,7 +205,7 @@
   window.addEventListener("obsNowPlayingUpdate", onUpdate);
   window.addEventListener("obsNowPlayingClear", onClear);
   window.addEventListener("resize", function () {
-    if (bar.classList.contains("on") && lastData) rebuild(lastData);
+    if (bar.classList.contains("on") && lastData) updateLayout();
   });
 })();
 </script>

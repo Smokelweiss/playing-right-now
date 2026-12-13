@@ -65,6 +65,10 @@ if the overlay must look right at any size.
    `left`, `center`, `right`, `bottom-left`, `bottom`, `bottom-right`. Treat an
    unknown value as `center`; the plugin already validates it, but a page can
    receive the event from anywhere.
+8. Rewrite the text only when it changes. Updates repeat every two seconds while
+   media plays, so rebuilding the DOM on every event restarts any running
+   marquee; the bundled themes compare a content key and skip unchanged text.
+   Scroll content that does not fit instead of silently cutting it off.
 
 ## Localization
 
@@ -79,9 +83,9 @@ responsibility; `default` is language-neutral.
 | Name | Description |
 | --- | --- |
 | `default` | Artwork card, animated equalizer, progress bar. |
-| `minimal` | One centered line, no artwork. |
-| `ticker` | Marquee line for narrow strips. |
-| `square` | Album-art square with a caption strip. |
+| `minimal` | One centered line; long text scrolls. |
+| `ticker` | Full-width scrolling marquee for narrow overlays. |
+| `square` | Album-art square with a caption that scrolls long lines. |
 
 Copy a bundled theme as the starting point: it already handles paused artwork,
 progress interpolation and clear.
