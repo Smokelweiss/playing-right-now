@@ -102,20 +102,30 @@ class YoutubeMusicLookup {
   // Written and read on the polling thread, so no locking is needed.
   const std::string &last_error() const { return last_error_; }
 
+  // True when the last Unknown answer came from a request that never reached
+  // YouTube (transport error, HTTP failure, timeout). Only such failures may
+  // trip the circuit breaker; "no confident match" is not a network problem.
+  bool last_unknown_was_transport() const { return last_unknown_transport_; }
+
  private:
   struct CacheEntry {
     LookupOutcome outcome{LookupOutcome::Unknown};
     int64_t retry_after_ms{0}; // 0 = answer is definitive
     int64_t last_used{0};
+    std::string error; // diagnostic of the answer, so a cached Unknown explains itself
+    bool transport{false}; // cached Unknown came from a network failure
   };
 
-  int64_t next_retry_ms(int64_t now, bool conclusive);
+  // `transport_failure` separates "YouTube could not be asked" from "YouTube
+  // answered but neither title nor player matched". Only the former backs off.
+  int64_t next_retry_ms(int64_t now, bool conclusive, bool transport_failure);
 
   std::map<std::string, CacheEntry> cache_;
   int64_t tick_{0};
   int consecutive_failures_{0};
   int64_t suspended_until_ms_{0};
   std::string last_error_;
+  bool last_unknown_transport_{false};
 };
 
 } // namespace prn

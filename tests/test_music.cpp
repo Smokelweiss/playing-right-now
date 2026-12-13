@@ -176,6 +176,24 @@ PRN_TEST(youtube_search_results_match_by_title)
             nullptr);
 }
 
+PRN_TEST(youtube_search_results_match_renamed_release)
+{
+  // Real answer for a niche upload: the page title says "(full EP, 2021)",
+  // while the result list offers the same release as "(Album, 2021)". Strict
+  // containment cannot see that, so the shared-word fallback must pick it.
+  const std::string json =
+      R"json({"videoRenderer": {"videoId": "m1", "title": {"runs": [{"text": "Satanic Ritual Glorification - I & II (Album, 2021)"}]}, "longBylineText": {"runs": [{"text": "le.old.messiah"}]}}, "videoRenderer": {"videoId": "m2", "title": {"runs": [{"text": "Satanic Ritual Glorification - Mondo Occulto (Full album, 2025)"}]}, "longBylineText": {"runs": [{"text": "La Capitainerie"}]}}, "videoRenderer": {"videoId": "x1", "title": {"runs": [{"text": "Satanic Ritual Ep 6 | 7 Days to Die | Alpha 19 Gameplay"}]}, "longBylineText": {"runs": [{"text": "Marine Layer Gaming"}]}}})json";
+  const auto items = prn::parse_search_results(json);
+  PRN_CHECK(items.size() == 3);
+
+  const auto *match = prn::best_search_match(
+      items, "Satanic Ritual Glorification - II (full EP, 2021)", "DEATH FETISH");
+  PRN_CHECK(match != nullptr && match->video_id == "m1");
+
+  // A short title is never fuzzy-matched: there is not enough signal in it.
+  PRN_CHECK(prn::best_search_match(items, "Satanic Ritual", "") == nullptr);
+}
+
 PRN_TEST(youtube_search_results_detect_music_badge)
 {
   // Songs carry a MUSIC icon on the thumbnail; talk and gaming results carry
@@ -238,6 +256,19 @@ PRN_TEST(lookup_helper_answer_is_parsed)
       "unknown\nartist search: HTTP 0 (error 12002, send), 0 candidate(s)\n", answer));
   PRN_CHECK(answer.outcome == prn::LookupOutcome::Unknown);
   PRN_CHECK(answer.error == "artist search: HTTP 0 (error 12002, send), 0 candidate(s)");
+  PRN_CHECK(!answer.transport_failure);
+
+  // A network failure carries the marker on the third line; it is the only
+  // unknown that may back off and later trip the circuit breaker.
+  PRN_CHECK(prn::parse_helper_answer(
+      "unknown\nartist search: HTTP 0 (error 12002, send), 0 candidate(s)\ntransport\n",
+      answer));
+  PRN_CHECK(answer.outcome == prn::LookupOutcome::Unknown);
+  PRN_CHECK(answer.transport_failure);
+  PRN_CHECK(prn::parse_helper_answer("unknown\ntransport\n", answer));
+  PRN_CHECK(answer.transport_failure);
+  PRN_CHECK(prn::parse_helper_answer("music\n", answer));
+  PRN_CHECK(!answer.transport_failure);
 
   // A missing or unreadable answer must not be mistaken for a verdict, and a
   // diagnostic line alone is not one either.

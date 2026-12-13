@@ -15,8 +15,9 @@
  *
  * The helper protocol is deliberately tiny: the plugin writes the title and
  * the artist as two UTF-8 lines on stdin, and the helper answers with one
- * verdict line (`music`, `not-music` or `unknown`) followed by an optional
- * diagnostic line. No JSON, no dates, no locale.
+ * verdict line (`music`, `not-music` or `unknown`), an optional diagnostic
+ * line and, for `unknown`, an optional `transport` marker line when YouTube
+ * could not be reached. No JSON, no dates, no locale.
  */
 #pragma once
 
@@ -32,6 +33,10 @@ struct ExternalLookup {
   // Diagnostic printed by the helper; empty when the verdict was conclusive
   // or the helper kept quiet.
   std::string error;
+  // The helper answered `unknown` because YouTube could not be reached, not
+  // because the title did not match. Kept apart so a no-match never trips the
+  // circuit breaker that exists for real network failures.
+  bool transport_failure{false};
 };
 
 // Reads the helper's stdout. Returns false when the first line is not a

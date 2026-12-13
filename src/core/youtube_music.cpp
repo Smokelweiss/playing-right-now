@@ -38,9 +38,10 @@ constexpr const char *kPlayerUrl =
 // fails at the transport level is retried once over a direct connection, so a
 // track may cost two attempts.
 constexpr int kTimeoutMs = 6000;
-// A renderer block is roughly 30 KiB in the pretty-printed response. 512 KiB
-// covers the first ~15 results, which is where a niche title normally sits.
-constexpr std::size_t kSearchCap = 512u * 1024u;
+// A renderer block is roughly 30 KiB in the pretty-printed response. Niche
+// uploads often sit deep in the first page, so the cap covers a full answer
+// (~1 MiB observed) instead of cutting the list at the first 15 results.
+constexpr std::size_t kSearchCap = 2u * 1024u * 1024u;
 // `videoDetails` appears in the first few kilobytes; the cap only protects
 // against a huge `streamingData` block. The details are extracted by prefix
 // balancing, so truncation after them is harmless.
@@ -354,12 +355,42 @@ std::vector<YoutubeCandidate> parse_search_results(const std::string &json)
   return out;
 }
 
+namespace {
+
+std::vector<std::string> split_words(const std::string &normalized)
+{
+  std::vector<std::string> words;
+  std::size_t pos = 0;
+  while (pos < normalized.size()) {
+    const std::size_t space = normalized.find(' ', pos);
+    const std::size_t end = space == std::string::npos ? normalized.size() : space;
+    if (end > pos)
+      words.push_back(normalized.substr(pos, end - pos));
+    if (space == std::string::npos)
+      break;
+    pos = space + 1;
+  }
+  return words;
+}
+
+bool same_channel(const std::string &performer, const std::string &channel)
+{
+  if (performer.empty() || channel.empty())
+    return false;
+  const std::string name = normalize_title(channel);
+  return name == performer || name.find(performer) != std::string::npos ||
+         performer.find(name) != std::string::npos;
+}
+
+} // namespace
+
 const YoutubeCandidate *best_search_match(const std::vector<YoutubeCandidate> &items,
                                           const std::string &title,
                                           const std::string &artist)
 {
   const std::string playing = normalize_title(title);
   const std::string performer = normalize_title(artist);
+  const auto playing_words = split_words(playing);
   const YoutubeCandidate *best = nullptr;
   int best_score = -1;
 
@@ -372,13 +403,16 @@ const YoutubeCandidate *best_search_match(const std::vector<YoutubeCandidate> &i
       continue;
 
     // An exact title is the strongest signal. A contained title is accepted
-    // only when it is a substantial part of the playing title (e.g. "Song
+    // only when it is a substantial part of the other title (e.g. "Song
     // (Official Video)" contains "Song"), never a one-word fragment that
-    // happens to occur inside a long unrelated title.
+    // happens to occur inside a long unrelated title: a two-word ambient title
+    // must not claim the first result that merely starts with those words.
     int score = 0;
     if (candidate == playing) {
       score += 5;
-    } else if (candidate.find(playing) != std::string::npos) {
+    } else if (candidate.find(playing) != std::string::npos &&
+               (playing_words.size() * 2 >= split_words(candidate).size() ||
+                same_channel(performer, item.channel))) {
       score += 3;
     } else if (playing.find(candidate) != std::string::npos &&
                candidate.size() * 2 >= playing.size()) {
@@ -387,15 +421,67 @@ const YoutubeCandidate *best_search_match(const std::vector<YoutubeCandidate> &i
       continue;
     }
 
-    if (!performer.empty() && !item.channel.empty()) {
-      const std::string channel = normalize_title(item.channel);
-      if (channel == performer || channel.find(performer) != std::string::npos ||
-          performer.find(channel) != std::string::npos)
-        score += 4;
-    }
+    if (same_channel(performer, item.channel))
+      score += 4;
     if (score > best_score) {
       best = &item;
       best_score = score;
+    }
+  }
+  if (best)
+    return best;
+
+  // Search answers for niche uploads often carry a slightly different title:
+  // the page says "(full EP, 2021)" where the upload says "(Album, 2021)", or
+  // the track list gained an "I &". Nothing compares equal, yet the release is
+  // in the list. A long, distinctive title may then match on shared words.
+  // The policy stays conservative: at least four playing words, the first two
+  // words identical, at least 70% of the words shared and no more than three
+  // words of length difference. The player response still decides whether the
+  // matched video is music, so a random unrelated music video is the worst
+  // outcome, not a random video.
+  if (playing_words.size() < 4)
+    return nullptr;
+
+  int fuzzy_score = -1;
+  for (const auto &item : items) {
+    if (item.video_id.empty())
+      continue;
+    const auto words = split_words(normalize_title(item.title));
+    if (words.size() < 4)
+      continue;
+    if (words.size() + 3 < playing_words.size() ||
+        playing_words.size() + 3 < words.size())
+      continue;
+    if (words[0] != playing_words[0] || words[1] != playing_words[1])
+      continue;
+
+    std::size_t shared = 0;
+    for (const auto &word : playing_words)
+      if (std::find(words.begin(), words.end(), word) != words.end())
+        ++shared;
+    if (shared * 10 < playing_words.size() * 7)
+      continue;
+
+    int score = static_cast<int>(shared) * 2;
+    // A matching four-digit word is almost always the release year and tells
+    // two same-named uploads apart.
+    bool year_match = false;
+    for (const auto &word : words) {
+      if (word.size() == 4 &&
+          std::all_of(word.begin(), word.end(),
+                      [](char c) { return std::isdigit(static_cast<unsigned char>(c)) != 0; }) &&
+          std::find(playing_words.begin(), playing_words.end(), word) != playing_words.end())
+        year_match = true;
+    }
+    if (year_match)
+      ++score;
+    if (same_channel(performer, item.channel))
+      score += 2;
+
+    if (score > fuzzy_score) {
+      fuzzy_score = score;
+      best = &item;
     }
   }
   return best;
@@ -462,12 +548,27 @@ bool parse_video_details(const std::string &object_json, YoutubeVideoDetails &ou
   return true;
 }
 
-int64_t YoutubeMusicLookup::next_retry_ms(int64_t now, bool conclusive)
+// How long a "no confident answer" is remembered. The request itself worked,
+// so retrying is cheap, but the same title must not hit the network on every
+// poll while a long video plays.
+constexpr int64_t kInconclusiveRetryMs = 30000;
+
+int64_t YoutubeMusicLookup::next_retry_ms(int64_t now, bool conclusive,
+                                          bool transport_failure)
 {
   if (conclusive) {
     consecutive_failures_ = 0;
     suspended_until_ms_ = 0;
     return 0;
+  }
+  if (!transport_failure) {
+    // YouTube answered; it simply did not agree that the title matches. That
+    // says nothing about the next track, so it must not trip the breaker:
+    // three obscure non-music videos in a row used to hide every later song
+    // for minutes.
+    consecutive_failures_ = 0;
+    suspended_until_ms_ = 0;
+    return now + kInconclusiveRetryMs;
   }
   ++consecutive_failures_;
   // After a few failures, stop touching the network entirely for a while.
@@ -496,12 +597,17 @@ LookupOutcome YoutubeMusicLookup::lookup_music(const std::string &title,
   const auto cached = cache_.find(key);
   if (cached != cache_.end()) {
     cached->second.last_used = tick_;
-    if (cached->second.retry_after_ms == 0 || now < cached->second.retry_after_ms)
+    if (cached->second.retry_after_ms == 0 || now < cached->second.retry_after_ms) {
+      last_error_ = cached->second.error;
+      last_unknown_transport_ =
+          cached->second.outcome == LookupOutcome::Unknown && cached->second.transport;
       return cached->second.outcome;
+    }
   }
 
   LookupOutcome outcome = LookupOutcome::Unknown;
   bool conclusive = false;
+  bool transport_failure = false;
 
   // Diagnostics for the "stays hidden" log line. Written on the polling thread
   // only, like the cache itself.
@@ -533,7 +639,9 @@ LookupOutcome YoutubeMusicLookup::lookup_music(const std::string &title,
     conclusive = true;
   } else if (now < suspended_until_ms_) {
     // Circuit breaker: answer instantly while YouTube is considered down.
-    cache_[key] = {LookupOutcome::Unknown, suspended_until_ms_, tick_};
+    last_error_ = "lookups paused after repeated network failures";
+    last_unknown_transport_ = true;
+    cache_[key] = {LookupOutcome::Unknown, suspended_until_ms_, tick_, last_error_, true};
     return LookupOutcome::Unknown;
   } else if (external_lookup_enabled() &&
              run_external_lookup(title, artist, cancel, external)) {
@@ -544,6 +652,7 @@ LookupOutcome YoutubeMusicLookup::lookup_music(const std::string &title,
     // install, another platform) the lookup simply happens in-process below.
     outcome = external.outcome;
     conclusive = outcome != LookupOutcome::Unknown;
+    transport_failure = outcome == LookupOutcome::Unknown && external.transport_failure;
     if (outcome == LookupOutcome::Unknown)
       external_error = "helper: " +
                        (external.error.empty() ? std::string("no diagnosis")
@@ -570,8 +679,10 @@ LookupOutcome YoutubeMusicLookup::lookup_music(const std::string &title,
       answer_out.stage = answer.stage;
       answer_out.elapsed_ms = answer.elapsed_ms;
       answer_out.ok = answer.ok();
-      if (!answer_out.ok)
+      if (!answer_out.ok) {
+        transport_failure = true;
         return std::vector<YoutubeCandidate>{};
+      }
       auto found = parse_search_results(answer.body);
       answer_out.count = found.size();
       return found;
@@ -619,6 +730,8 @@ LookupOutcome YoutubeMusicLookup::lookup_music(const std::string &title,
         if (cancel && cancel->load())
           return LookupOutcome::Unknown;
 
+        if (!player.ok())
+          transport_failure = true;
         if (player.ok()) {
           std::string details_json;
           YoutubeVideoDetails details;
@@ -679,7 +792,9 @@ LookupOutcome YoutubeMusicLookup::lookup_music(const std::string &title,
     if (oldest != cache_.end() && oldest->first != key)
       cache_.erase(oldest);
   }
-  cache_[key] = {outcome, next_retry_ms(now, conclusive), tick_};
+  last_unknown_transport_ = outcome == LookupOutcome::Unknown && transport_failure;
+  cache_[key] = {outcome, next_retry_ms(now, conclusive, transport_failure), tick_,
+                 last_error_, transport_failure};
   return outcome;
 }
 

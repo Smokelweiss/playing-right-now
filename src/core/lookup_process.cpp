@@ -24,10 +24,10 @@ bool external_lookup_enabled()
 
 bool parse_helper_answer(const std::string &text, ExternalLookup &out)
 {
-  std::string lines[2];
+  std::string lines[3];
   int found = 0;
   std::size_t pos = 0;
-  while (found < 2 && pos <= text.size()) {
+  while (found < 3 && pos <= text.size()) {
     const std::size_t end = text.find('\n', pos);
     std::string line =
         text.substr(pos, end == std::string::npos ? std::string::npos : end - pos);
@@ -50,8 +50,17 @@ bool parse_helper_answer(const std::string &text, ExternalLookup &out)
     return false;
 
   out.error.clear();
+  out.transport_failure = false;
+  // The transport marker is the last line only when the helper had a
+  // diagnostic to print; a bare `unknown\ntransport` is accepted too.
+  if (found > 1 && lines[1] == "transport") {
+    out.transport_failure = true;
+    return true;
+  }
   if (found > 1)
     out.error = lines[1];
+  if (found > 2 && lines[2] == "transport")
+    out.transport_failure = true;
   return true;
 }
 

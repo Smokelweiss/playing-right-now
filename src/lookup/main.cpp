@@ -11,7 +11,8 @@
  * its own path and is not excluded, so the plugin delegates the request here.
  *
  * stdin : title\nartist\n   (UTF-8, one field per line)
- * stdout: music|not-music|unknown, then an optional diagnostic line.
+ * stdout: music|not-music|unknown, then an optional diagnostic line, then an
+ *         optional `transport` marker when the network itself failed.
  */
 #include "core/lookup_process.hpp"
 #include "core/youtube_music.hpp"
@@ -62,5 +63,7 @@ int main()
   std::printf("%s\n", verdict_text(outcome));
   if (!lookup.last_error().empty())
     std::printf("%s\n", lookup.last_error().c_str());
+  if (outcome == prn::LookupOutcome::Unknown && lookup.last_unknown_was_transport())
+    std::printf("transport\n");
   return 0;
 }
