@@ -79,8 +79,13 @@ highest peak wins; reading the first session reported silence whenever the
 inactive endpoint was enumerated first.
 
 Thumbnails are read as a stream and embedded as `data:<mime>;base64,…`, so the
-overlay needs no second request. The backend avoids re-encoding on every poll:
-the artwork is only updated when its reference changes.
+overlay needs no second request. Streaming order matters: `DataReader.ReadBuffer`
+on a reader that was never filled throws `E_BOUNDS` (`0x8000000B`), which silently
+dropped every cover; the backend now calls `LoadAsync` until the whole stream is
+loaded and only then reads the buffer. Since that costs a stream copy plus a
+base64 encode, the bitmap is cached per session and re-read only when the track
+metadata changes; a player that has published no bitmap yet is retried every
+four seconds.
 
 Opt-in tracing: set `PRN_TRACE=1` in the OBS environment to get per-session
 diagnostics on stderr.

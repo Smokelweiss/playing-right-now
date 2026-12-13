@@ -5,11 +5,10 @@
  *
  * Windows detection backend (SMTC via C++/WinRT + Core Audio activity).
  *
- * Threading model: one dedicated STA thread owns every WinRT object and runs
- * a message pump. WinRT objects are *not* passed across threads: the animating
- * STA keeps them alive. The plugin/CLI calls `poll()`, which only reads a
- * snapshot guarded by a mutex, so the OBS render/UI thread never blocks on
- * WinRT calls.
+ * Threading model: one dedicated MTA thread owns every WinRT object and runs
+ * the blocking async waits. WinRT objects are *not* shared across threads: the
+ * plugin/CLI calls `poll()`, which only reads a snapshot guarded by a mutex, so
+ * the OBS render/UI thread never blocks on WinRT calls.
  */
 #include "platform_interface.hpp"
 
@@ -28,7 +27,9 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <map>
 #include <mutex>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -39,6 +40,13 @@ namespace prn {
 namespace {
 
 constexpr UINT kRefreshIntervalMs = 500;
+
+// SMTC thumbnails are album covers of a few dozen kilobytes; anything beyond
+// this cap is not worth base64-inflating into the overlay JSON.
+constexpr std::uint64_t kMaxArtworkBytes = 2 * 1024 * 1024;
+// A player can publish its bitmap a moment after the metadata; a track whose
+// first read found no thumbnail is re-checked this often.
+constexpr int64_t kArtworkRetryMs = 4000;
 
 // Opt-in stderr tracing for diagnosing the WinRT/Core Audio pipeline outside
 // OBS. `set PRN_TRACE=1 && playing-right-now-cli --once` prints stage timings.
@@ -228,6 +236,7 @@ class SmtcService final : public DetectionService {
   void refresh()
   {
     std::vector<NowPlayingState> out;
+    std::set<std::string> seen_app_ids;
     try {
       trace("get sessions begin");
       const auto sessions = manager_.GetSessions();
@@ -279,28 +288,24 @@ class SmtcService final : public DetectionService {
               }
             }
 
-            if (media.Thumbnail()) {
-              const auto stream = media.Thumbnail().OpenReadAsync().get();
-              if (stream) {
-                const auto stream_size = stream.Size();
-                if (stream_size > 0 && stream_size <= 2 * 1024 * 1024) {
-                  // DataReader wraps the stream in an IBuffer that exposes a
-                  // byte accessor, so no manual ReadAsync(IBuffer, count,
-                  // options) fill is needed.
-                  winrt::Windows::Storage::Streams::DataReader reader(stream);
-                  const auto buffer =
-                      reader.ReadBuffer(static_cast<uint32_t>(stream_size));
-                  if (buffer && buffer.Length() > 0) {
-                    const auto access = buffer.as<winrt::impl::IBufferByteAccess>();
-                    uint8_t *data = nullptr;
-                    if (SUCCEEDED(access->Buffer(&data)) && data) {
-                      st.artwork_uri = data_uri(winrt::to_string(stream.ContentType()), data,
-                                                static_cast<size_t>(buffer.Length()));
-                    }
-                  }
-                }
-              }
+            // Thumbnails cost a stream read plus base64 encoding, so they are
+            // cached per session and re-read only when the track changes. A
+            // player that publishes no bitmap is re-checked after a short
+            // delay instead of on every 500 ms refresh.
+            const std::string art_key =
+                st.title + '\x1f' + st.artist + '\x1f' + st.album;
+            ArtworkCache &cached = artwork_cache_[st.source_id];
+            const int64_t now = steady_ms();
+            if (cached.key == art_key &&
+                (!cached.uri.empty() || now < cached.retry_after_ms)) {
+              st.artwork_uri = cached.uri;
+            } else {
+              st.artwork_uri = fetch_artwork(media);
+              cached.key = art_key;
+              cached.uri = st.artwork_uri;
+              cached.retry_after_ms = st.artwork_uri.empty() ? now + kArtworkRetryMs : 0;
             }
+            seen_app_ids.insert(st.source_id);
           }
         } catch (...) {
           // Metadata is best effort: a broken thumbnail must not kill the session.
@@ -363,6 +368,14 @@ class SmtcService final : public DetectionService {
           st.confidence = st.audio_level > 8 ? 0.9 : (st.status == PlaybackStatus::Playing ? 0.7 : 0.5);
       }
 
+      // Cached covers of sessions that went away must not linger.
+      for (auto it = artwork_cache_.begin(); it != artwork_cache_.end();) {
+        if (seen_app_ids.count(it->first) == 0)
+          it = artwork_cache_.erase(it);
+        else
+          ++it;
+      }
+
     } catch (...) {
       // Manager disappeared (Shell restarted): mark the list empty.
     }
@@ -398,6 +411,54 @@ class SmtcService final : public DetectionService {
     return out;
   }
 
+  // Reads the session bitmap and turns it into a data URI, or an empty string
+  // when the player publishes no thumbnail (or one that cannot be read). Best
+  // effort: a broken bitmap must never kill the session.
+  static std::string fetch_artwork(
+      const wmc::GlobalSystemMediaTransportControlsSessionMediaProperties &media)
+  {
+    if (!media)
+      return {};
+    const auto thumbnail = media.Thumbnail();
+    if (!thumbnail)
+      return {};
+    try {
+      const auto stream = thumbnail.OpenReadAsync().get();
+      const auto stream_size = stream ? stream.Size() : 0;
+      if (stream_size == 0 || stream_size > kMaxArtworkBytes)
+        return {};
+      // DataReader reads from an internal buffer; reading it before it has
+      // been filled throws E_BOUNDS (0x8000000B), which is why covers stayed
+      // empty. Fill it explicitly, then read.
+      winrt::Windows::Storage::Streams::DataReader reader(stream);
+      reader.InputStreamOptions(winrt::Windows::Storage::Streams::InputStreamOptions::None);
+      uint64_t loaded = 0;
+      while (loaded < stream_size) {
+        const uint32_t chunk =
+            reader.LoadAsync(static_cast<uint32_t>(stream_size - loaded)).get();
+        if (chunk == 0)
+          break;
+        loaded += chunk;
+      }
+      if (loaded == 0)
+        return {};
+      const auto buffer = reader.ReadBuffer(static_cast<uint32_t>(loaded));
+      if (!buffer || buffer.Length() == 0)
+        return {};
+      const auto access = buffer.as<winrt::impl::IBufferByteAccess>();
+      uint8_t *data = nullptr;
+      if (FAILED(access->Buffer(&data)) || !data)
+        return {};
+      return data_uri(winrt::to_string(stream.ContentType()), data, buffer.Length());
+    } catch (const winrt::hresult_error &error) {
+      char note[48];
+      std::snprintf(note, sizeof note, "artwork failed code=0x%08x",
+                    static_cast<unsigned>(error.code()));
+      trace(note);
+      return {};
+    }
+  }
+
   static void base64_encode(const uint8_t *data, size_t size, std::string &out)
   {
     static const char table[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -430,6 +491,14 @@ class SmtcService final : public DetectionService {
   std::vector<NowPlayingState> states_;
   int64_t sampled_at_{0};
   wmc::GlobalSystemMediaTransportControlsSessionManager manager_{nullptr};
+
+  // One cached bitmap per app id; touched only on the worker thread.
+  struct ArtworkCache {
+    std::string key; // track the cached bitmap belongs to
+    std::string uri; // empty when the player published no bitmap
+    int64_t retry_after_ms{0};
+  };
+  std::map<std::string, ArtworkCache> artwork_cache_;
 };
 
 std::unique_ptr<DetectionService> create_detection_service()

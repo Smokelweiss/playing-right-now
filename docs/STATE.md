@@ -67,9 +67,9 @@ Position advances between events; the plugin receives samples roughly every
 
 ## Artwork size
 
-Windows and macOS report `artwork_width`/`artwork_height` internally but the
-overlay contract does not expose them: themes should use `object-fit: cover` and
-fixed boxes.
+`artwork_width`/`artwork_height` may stay zero: Windows SMTC does not expose the
+bitmap size, and the overlay contract does not carry these fields anyway. Themes
+should use `object-fit: cover` and fixed boxes.
 
 ## Clearing
 
