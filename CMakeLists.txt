@@ -113,7 +113,7 @@ target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE OBS::libobs prn-core)
 
 if(WIN32)
   target_compile_options(${CMAKE_PROJECT_NAME} PRIVATE /utf-8)
-  target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE windowsapp ole32 oleaut32 uuid winhttp)
+  target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE windowsapp ole32 oleaut32 uuid winhttp shell32 user32)
   set_target_properties(${CMAKE_PROJECT_NAME} PROPERTIES CXX_STANDARD 20)
 endif()
 
@@ -137,7 +137,7 @@ add_executable(prn-cli
 target_link_libraries(prn-cli PRIVATE prn-core)
 if(WIN32)
   target_compile_options(prn-cli PRIVATE /utf-8)
-  target_link_libraries(prn-cli PRIVATE windowsapp ole32 oleaut32 uuid winhttp)
+  target_link_libraries(prn-cli PRIVATE windowsapp ole32 oleaut32 uuid winhttp shell32 user32)
 endif()
 if(APPLE)
   target_link_libraries(prn-cli PRIVATE "-framework Foundation" "-framework CoreAudio" "-framework AudioToolbox")

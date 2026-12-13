@@ -23,6 +23,7 @@
 
 #include <Windows.h>
 #include <atomic>
+#include <cctype>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -64,6 +65,20 @@ std::string to_lower_ascii(std::string value)
   return value;
 }
 
+// SMTC surfaces the same track with and without a trailing space depending on
+// who refreshed the media properties. That difference used to create a second
+// candidate, re-trigger the overlay entry animation and skip the lookup cache.
+std::string trim_ascii(std::string text)
+{
+  std::size_t begin = 0;
+  while (begin < text.size() && std::isspace(static_cast<unsigned char>(text[begin])))
+    ++begin;
+  std::size_t end = text.size();
+  while (end > begin && std::isspace(static_cast<unsigned char>(text[end - 1])))
+    --end;
+  return text.substr(begin, end - begin);
+}
+
 PlaybackStatus map_status(wmc::GlobalSystemMediaTransportControlsSessionPlaybackStatus status)
 {
   switch (status) {
@@ -79,15 +94,28 @@ PlaybackStatus map_status(wmc::GlobalSystemMediaTransportControlsSessionPlayback
   }
 }
 
-// SMTC exposes an app AUMID ("Spotify.exe", "MicrosoftZuneMusic.exe", ...).
-// Core Audio exposes the executable name; loose substring matching attaches a
-// peak level to the session. AUMID <-> PID correlation is heuristic by nature,
-// which is why the selector also supports an explicit pin.
+// SMTC exposes an app AUMID ("Spotify.exe", "MicrosoftZuneMusic.exe", or an
+// opaque hash for Firefox/LibreWolf). Core Audio exposes the executable name
+// and, since the process owner is known, its AppUserModelID. The id is the
+// precise link; the executable name remains a fallback for apps whose process
+// has no AUMID and whose SMTC id is the image name.
 bool matches_app(const std::string &app_id, const coreaudio::AppAudio &audio)
 {
-  if (audio.pid <= 0 || audio.exe_name.empty())
+  if (audio.pid <= 0)
     return false;
-  return to_lower_ascii(app_id).find(to_lower_ascii(audio.exe_name)) != std::string::npos;
+  const std::string wanted = to_lower_ascii(app_id);
+  if (wanted.empty())
+    return false;
+  if (!audio.aumid.empty()) {
+    const std::string id = to_lower_ascii(audio.aumid);
+    if (id == wanted || wanted.find(id) != std::string::npos ||
+        id.find(wanted) != std::string::npos)
+      return true;
+  }
+  if (audio.exe_name.empty())
+    return false;
+  const std::string exe = to_lower_ascii(audio.exe_name);
+  return wanted.find(exe) != std::string::npos || exe.find(wanted) != std::string::npos;
 }
 
 } // namespace
@@ -210,10 +238,10 @@ class SmtcService final : public DetectionService {
           const auto media = session.TryGetMediaPropertiesAsync().get();
           trace("media props done");
           if (media) {
-            st.title = winrt::to_string(media.Title());
-            st.artist = winrt::to_string(media.Artist());
-            st.album = winrt::to_string(media.AlbumTitle());
-            st.album_artist = winrt::to_string(media.AlbumArtist());
+            st.title = trim_ascii(winrt::to_string(media.Title()));
+            st.artist = trim_ascii(winrt::to_string(media.Artist()));
+            st.album = trim_ascii(winrt::to_string(media.AlbumTitle()));
+            st.album_artist = trim_ascii(winrt::to_string(media.AlbumArtist()));
             st.track_number = media.TrackNumber();
             st.track_count = 0;
 
@@ -314,6 +342,7 @@ class SmtcService final : public DetectionService {
         if (st.valid)
           st.confidence = st.audio_level > 8 ? 0.9 : (st.status == PlaybackStatus::Playing ? 0.7 : 0.5);
       }
+
     } catch (...) {
       // Manager disappeared (Shell restarted): mark the list empty.
     }

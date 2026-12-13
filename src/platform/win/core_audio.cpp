@@ -11,16 +11,22 @@
 
 #define WIN32_LEAN_AND_MEAN
 #include <Windows.h>
+#include <appmodel.h>
 #include <objbase.h>
 #include <mmdeviceapi.h>
 #include <audiopolicy.h>
 #include <endpointvolume.h>
 #include <psapi.h>
+#include <shellapi.h>
+#include <shobjidl_core.h>
 #include <tchar.h>
 
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cwchar>
+#include <map>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -49,23 +55,128 @@ std::string narrow(const WCHAR *text)
   return out;
 }
 
-std::string exe_name_from_pid(DWORD pid)
+// PKEY_AppUserModel_ID. Defining the key locally keeps propkey.lib out of the
+// build; only the window property store is asked for this single value.
+const PROPERTYKEY kAppUserModelId = {
+    {0x9F4C2855, 0x9F79, 0x4B39, {0xA8, 0xD0, 0xE1, 0xD4, 0x2D, 0xE1, 0xD5, 0xF3}}, 5};
+
+struct WindowSearch {
+  DWORD pid{0};
+  std::wstring aumid;
+};
+
+BOOL CALLBACK find_window_aumid(HWND window, LPARAM param)
 {
+  auto *search = reinterpret_cast<WindowSearch *>(param);
+  DWORD pid = 0;
+  GetWindowThreadProcessId(window, &pid);
+  if (pid != search->pid)
+    return TRUE;
+  IPropertyStore *store = nullptr;
+  if (FAILED(SHGetPropertyStoreForWindow(window, IID_IPropertyStore,
+                                         reinterpret_cast<void **>(&store))) ||
+      !store)
+    return TRUE;
+  PROPVARIANT value;
+  value.vt = VT_EMPTY;
+  const HRESULT got = store->GetValue(kAppUserModelId, &value);
+  if (SUCCEEDED(got) && value.vt == VT_LPWSTR && value.pwszVal) {
+    search->aumid = value.pwszVal;
+    CoTaskMemFree(value.pwszVal);
+  }
+  store->Release();
+  return search->aumid.empty() ? TRUE : FALSE;
+}
+
+// A browser's window carries the same opaque AppUserModelID that SMTC reports
+// for its media session, while the process itself has none (Firefox and
+// LibreWolf both answer APPMODEL_ERROR_NO_APPLICATION). Resolving it means
+// enumerating every window, so the answer is cached per process and a failed
+// probe is retried only after a while: the audio session can exist before the
+// browser has created its first window.
+struct CachedAumid {
+  std::string aumid;
+  ULONGLONG probed_at{0};
+};
+
+constexpr ULONGLONG kAumidRetryMs = 5000;
+
+std::mutex g_aumid_mutex;
+std::map<DWORD, CachedAumid> g_aumid_cache;
+
+std::string window_aumid(DWORD pid)
+{
+  const ULONGLONG now = GetTickCount64();
+  {
+    std::lock_guard<std::mutex> lock(g_aumid_mutex);
+    const auto cached = g_aumid_cache.find(pid);
+    if (cached != g_aumid_cache.end() &&
+        (!cached->second.aumid.empty() || now - cached->second.probed_at < kAumidRetryMs))
+      return cached->second.aumid;
+  }
+
+  WindowSearch search;
+  search.pid = pid;
+  EnumWindows(find_window_aumid, reinterpret_cast<LPARAM>(&search));
+  const std::string result = narrow(search.aumid.c_str());
+
+  std::lock_guard<std::mutex> lock(g_aumid_mutex);
+  g_aumid_cache[pid] = {result, now};
+  return result;
+}
+
+void forget_dead_processes(const std::vector<DWORD> &alive)
+{
+  std::lock_guard<std::mutex> lock(g_aumid_mutex);
+  for (auto it = g_aumid_cache.begin(); it != g_aumid_cache.end();) {
+    if (std::find(alive.begin(), alive.end(), it->first) == alive.end())
+      it = g_aumid_cache.erase(it);
+    else
+      ++it;
+  }
+}
+
+struct ProcessInfo {
+  std::string exe_name;
+  std::string aumid;
+};
+
+ProcessInfo process_info_from_pid(DWORD pid)
+{
+  ProcessInfo info;
   if (pid == 0)
-    return {};
-  std::string name;
+    return info;
   HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
   if (!process)
-    return {};
+    return info;
   WCHAR buffer[MAX_PATH];
   if (GetModuleFileNameExW(process, nullptr, buffer, MAX_PATH) > 0) {
     const WCHAR *base = wcsrchr(buffer, L'\\');
-    name = narrow(base ? base + 1 : buffer);
-    while (!name.empty() && (name.back() == '\r' || name.back() == '\n'))
-      name.pop_back();
+    info.exe_name = narrow(base ? base + 1 : buffer);
+    while (!info.exe_name.empty() &&
+           (info.exe_name.back() == '\r' || info.exe_name.back() == '\n'))
+      info.exe_name.pop_back();
+  }
+  // SMTC identifies a session by AppUserModelID, which for a browser is an
+  // opaque id. Packaged apps expose it on the process; plain Win32 apps such
+  // as Firefox and LibreWolf answer APPMODEL_ERROR_NO_APPLICATION and carry
+  // the id on their windows instead.
+  UINT32 length = 0;
+  if (GetApplicationUserModelId(process, &length, nullptr) == ERROR_INSUFFICIENT_BUFFER &&
+      length > 1) {
+    std::wstring id(length, L'\0');
+    if (GetApplicationUserModelId(process, &length, id.data()) == ERROR_SUCCESS) {
+      // The length reported on success is the character count without the
+      // terminator on some builds and with it on others; the string itself is
+      // always terminated, so measure it instead of trusting the count.
+      id.resize(wcsnlen(id.c_str(), id.size()));
+      info.aumid = narrow(id.c_str());
+    }
   }
   CloseHandle(process);
-  return name;
+  if (info.aumid.empty())
+    info.aumid = window_aumid(pid);
+  return info;
 }
 
 struct ScopeExit {
@@ -157,15 +268,16 @@ std::vector<AppAudio> snapshot()
       }
 
       // A session per process is enough: the first relevant one wins.
-      const auto name = exe_name_from_pid(pid);
+      const ProcessInfo info = process_info_from_pid(pid);
 
       AudioSessionState state = AudioSessionStateInactive;
       control2->GetState(&state);
 
       AppAudio entry;
       entry.pid = static_cast<int32_t>(pid);
-      entry.exe_name = name;
-      entry.display_name = name;
+      entry.exe_name = info.exe_name;
+      entry.display_name = info.exe_name;
+      entry.aumid = info.aumid;
       entry.active = state == AudioSessionStateActive;
 
       // Per-session peak meter (QAI to IAudioMeterInformation).
@@ -192,7 +304,34 @@ std::vector<AppAudio> snapshot()
   if (com_owned)
     CoUninitialize();
 
-  return result;
+  // A process usually owns one session per render endpoint: the one on the
+  // default device is active and carries the level, the others sit at zero.
+  // Reporting one entry per process with the highest level keeps "is this app
+  // audible" answerable; taking the first session used to report silence
+  // whenever the inactive one came first.
+  std::vector<AppAudio> merged;
+  merged.reserve(result.size());
+  for (auto &entry : result) {
+    const auto same = std::find_if(merged.begin(), merged.end(), [&](const AppAudio &other) {
+      return other.pid == entry.pid;
+    });
+    if (same == merged.end()) {
+      merged.push_back(std::move(entry));
+      continue;
+    }
+    // `max` is a macro in <Windows.h>; the parentheses keep std::max intact.
+    same->peak = (std::max)(same->peak, entry.peak);
+    same->active = same->active || entry.active;
+  }
+
+  // A reused process id must not inherit the previous owner's AUMID.
+  std::vector<DWORD> alive;
+  alive.reserve(merged.size());
+  for (const auto &entry : merged)
+    alive.push_back(static_cast<DWORD>(entry.pid));
+  forget_dead_processes(alive);
+
+  return merged;
 }
 
 } // namespace prn::coreaudio

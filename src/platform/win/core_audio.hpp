@@ -22,6 +22,7 @@ struct AppAudio {
   int32_t pid{0};
   std::string exe_name;    // "Spotify.exe"
   std::string display_name; // "Spotify"
+  std::string aumid;        // process AppUserModelID, e.g. Firefox's opaque id
   int32_t peak{0};          // 0..100, rounded from GetPeakValue()
   bool active{false};       // session state: AudioSessionStateActive
 };
