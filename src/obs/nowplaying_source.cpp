@@ -616,6 +616,39 @@ void worker_loop(SourceData *sd)
       accepted.push_back(c);
     }
 
+    // One app can expose several SMTC sessions at once (two browser windows or
+    // two profiles) and Windows only tells us their shared AUMID. Keep the
+    // session that is actually playing and audible; otherwise the selector,
+    // the trace and the overlay would each pick a different one of them.
+    if (accepted.size() > 1) {
+      const auto rank = [](const NowPlayingState &st) {
+        int value = st.status == PlaybackStatus::Playing ? 4 : 0;
+        if (st.status == PlaybackStatus::Paused)
+          value += 1;
+        if (st.audio_level > 8)
+          value += 2;
+        return value;
+      };
+      std::map<std::string, std::size_t> keep;
+      for (std::size_t i = 0; i < accepted.size(); ++i) {
+        const auto it = keep.find(accepted[i].source_id);
+        if (it == keep.end()) {
+          keep[accepted[i].source_id] = i;
+          continue;
+        }
+        const NowPlayingState &held = accepted[it->second];
+        if (rank(accepted[i]) > rank(held) ||
+            (rank(accepted[i]) == rank(held) &&
+             accepted[i].updated_at_ms > held.updated_at_ms))
+          it->second = i;
+      }
+      std::vector<NowPlayingState> unique;
+      unique.reserve(keep.size());
+      for (const auto &entry : keep)
+        unique.push_back(accepted[entry.second]);
+      accepted.swap(unique);
+    }
+
     std::vector<std::string> gone;
     for (const auto &entry : probes)
       if (seen.find(entry.first) == seen.end())
