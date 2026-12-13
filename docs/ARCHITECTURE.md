@@ -57,6 +57,18 @@ session. Core Audio (`IAudioSessionManager2` →
 `IAudioMeterInformation::GetPeakValue`) provides the audio level per process. It
 is exposed as `audio_level` (0–100) and fed into the selector score.
 
+The two sides name an app differently: SMTC reports an AppUserModelID, Core
+Audio reports a process id and its executable name. Browsers report an opaque
+AUMID (Firefox and LibreWolf both do), so a name comparison never attaches their
+audio level. The session is therefore joined by process: the owner's
+`GetApplicationUserModelId`, or the `PKEY_AppUserModel_ID` of its first window
+when the process has none (Firefox and LibreWolf answer
+`APPMODEL_ERROR_NO_APPLICATION`), is compared with the SMTC id. The executable
+name remains a fallback for apps whose SMTC id is the image name. A process owns
+one session per render endpoint, so the sessions are merged per process and the
+highest peak wins; reading the first session reported silence whenever the
+inactive endpoint was enumerated first.
+
 Thumbnails are read as a stream and embedded as `data:<mime>;base64,…`, so the
 overlay needs no second request. The backend avoids re-encoding on every poll:
 the artwork is only updated when its reference changes.
@@ -105,14 +117,12 @@ Switching rules:
 - A challenger must lead the current source by `lead_margin` (2) for
   `switch_hold_ms` (1500 ms) before it takes over. A paused current source can
   always be challenged by something that starts playing.
-- When the current source pauses, it is kept for `pause_grace_ms` (5 s) so a
+- When the current source pauses, it is kept for `pause_grace_ms` (1.5 s) so a
   short pause does not hide the overlay. A track paused at its very end
   (`positionMs >= durationMs - 1000`) counts as finished and skips this grace.
 - When it stops (or a non-playing source disappears), the overlay clears after
-  `stop_grace_ms` (3 s).
+  `stop_grace_ms` (0.8 s).
 - No playable candidates → `obsNowPlayingClear`.
-
-The selector is pure logic with an injected clock, covered by unit tests.
 
 The selector is pure logic with an injected clock, covered by unit tests.
 
@@ -149,9 +159,18 @@ page URL, so browser sessions are the only ambiguous class:
   search is repeated with the title alone. A search result with the `MUSIC`
   thumbnail badge is accepted immediately;
   otherwise the YouTube Music player response is read (`musicVideoType`: `ATV`,
-  `OMV` and `UGC` are music, podcast episodes are not). Album metadata marks
+  `OMV` and `UGC` are music, podcast episodes are not). When nothing compares
+  equal, a long title may still match on shared words: at least four playing
+  words, the same first two words, at least 70% of the words shared and at
+  most three words of length difference. This covers uploads whose page title
+  says "(full EP, 2021)" while the search answer says "(Album, 2021)". The
+  player response still decides, so the fallback can only accept a music
+  video. Album metadata marks
   web music services directly. A failed or inconclusive lookup hides the track
-  rather than guessing; results are cached per track. Unknown non-YouTube
+  rather than guessing; results are cached per track. Only transport failures
+  (HTTP error, timeout) back off and eventually pause all lookups for a while;
+  an answer of "no confident match" is retried later but never blocks other
+  tracks. Unknown non-YouTube
   hosts without a category are not music.
 - The lookup is the only outbound network request in the music filter. It
   sends the track title/artist to YouTube and no cookies, account data or
@@ -174,7 +193,9 @@ page URL, so browser sessions are the only ambiguous class:
   `obs64.exe` also excludes a helper started by OBS; the loopback SOCKS5
   relay above is what keeps that helper online. The plugin writes the title
   and artist to the helper's stdin, reads one verdict line
-  (`music`/`not-music`/`unknown`) and one optional diagnostic line, and falls
+  (`music`/`not-music`/`unknown`), one optional diagnostic line and, for
+  `unknown`, an optional `transport` marker that separates a network failure
+  from a title that simply did not match; it falls
   back to the in-process lookup when the helper is missing or answers nothing.
   The helper never delegates again, so there is no process chain.
 - Mozilla-derived browsers (Firefox, LibreWolf, Waterfox) register opaque
@@ -201,6 +222,14 @@ The private browser is fixed to the widget size (`480×120`, `640×180`,
 widget: themes centre their content instead of anchoring it to a screen corner,
 and the scene item can be dragged anywhere. Changing the size updates the
 browser source in place.
+
+Publishing is change-driven: only the visible identity (source, status, title,
+artist, album, artwork, options) counts as a change. `positionMs` and
+`updatedAtMs` change on every poll and are excluded, otherwise the browser
+would receive an event every 100 ms, restarting theme animations. A heartbeat
+re-sends the full payload every 2 s so progress stays current and a reloaded
+page recovers. The exact `positionMs` between heartbeats is interpolated by
+the theme.
 
 ## Overlay diagnostics
 
