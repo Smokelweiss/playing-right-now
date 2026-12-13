@@ -43,13 +43,20 @@ PRN_TEST(selector_picks_playing_source_immediately)
 
 PRN_TEST(selector_keeps_paused_source_within_grace)
 {
+  // Pause grace alone must keep the source: the last playing poll was at 100,
+  // so a paused report at 3099 is still 2999 ms quiet (inside 3000 ms) and
+  // nothing else plays.
   prn::Selector selector;
   selector.update({make("a", prn::PlaybackStatus::Playing, 40, 100)}, 100);
-  auto cands = std::vector<prn::NowPlayingState>{make("a", prn::PlaybackStatus::Paused, 0, 100),
-                                                 make("b", prn::PlaybackStatus::Playing, 60, 4000)};
-  const auto d = selector.update(cands, 4000);
+  const auto d = selector.update({make("a", prn::PlaybackStatus::Paused, 0, 100)}, 3099);
   PRN_CHECK(!d.changed);
+  PRN_CHECK(!d.cleared);
   PRN_CHECK(selector.current_source() == "a");
+
+  // One poll past the grace the paused source is released.
+  const auto after = selector.update({make("a", prn::PlaybackStatus::Paused, 0, 100)}, 3101);
+  PRN_CHECK(after.cleared);
+  PRN_CHECK(selector.current_source().empty());
 }
 
 PRN_TEST(selector_clear_after_stop_grace)
