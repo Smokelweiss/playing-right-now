@@ -61,6 +61,10 @@ if the overlay must look right at any size.
 4. Escape text with `textContent`, not `innerHTML`, to avoid breaking on quotes.
 5. Do not fetch remote resources; themes must work offline.
 6. Do not use `visibilitychange` or timers to detect playback; clear is an event.
+7. Place the card with `options.anchor` - one of `top-left`, `top`, `top-right`,
+   `left`, `center`, `right`, `bottom-left`, `bottom`, `bottom-right`. Treat an
+   unknown value as `center`; the plugin already validates it, but a page can
+   receive the event from anywhere.
 
 ## Localization
 
@@ -75,7 +79,7 @@ responsibility; `default` is language-neutral.
 | Name | Description |
 | --- | --- |
 | `default` | Artwork card, animated equalizer, progress bar. |
-| `minimal` | One line, lower-left, no artwork. |
+| `minimal` | One centered line, no artwork. |
 | `ticker` | Marquee line for narrow strips. |
 | `square` | Album-art square with a caption strip. |
 

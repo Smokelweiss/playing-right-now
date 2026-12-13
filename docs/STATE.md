@@ -43,7 +43,7 @@ Always present:
 | `positionMs` | number | Current position in milliseconds, `>= 0`. |
 | `durationMs` | number | Total duration in milliseconds, `0` if unknown. |
 | `updatedAtMs` | number | Monotonic timestamp of the last sample. |
-| `options` | object | Field visibility the user configured in source properties. |
+| `options` | object | Field visibility and card placement from source properties. |
 
 Conditional:
 
@@ -52,10 +52,13 @@ Conditional:
 | `album` | string | Album is known and `options.album` is true. |
 | `artwork` | string | Artwork is known and `options.artwork` is true. |
 
-`options` shape: `{ artwork, album, source, status, progress, fadeMs }`.
+`options` shape: `{ artwork, album, source, status, progress, fadeMs, anchor }`.
 The five visibility fields are booleans; `fadeMs` is the theme's hide-fade
-duration in milliseconds (0 = instant). The plugin omits fields that are
-switched off, but themes should still respect `options` when deciding layout.
+duration in milliseconds (0 = instant); `anchor` is one of `top-left`, `top`,
+`top-right`, `left`, `center`, `right`, `bottom-left`, `bottom`,
+`bottom-right` and tells the theme where to place the card inside the source
+box (`center` by default). The plugin omits fields that are switched off, but
+themes should still respect `options` when deciding layout.
 
 `artwork` can be any value usable as an `<img src>`: a `data:` URI on Windows and
 macOS, or a `file://`/`http(s)` URL on Linux where MPRIS players publish art

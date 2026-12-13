@@ -147,6 +147,7 @@
   var album = document.getElementById("album");
   var progress = document.getElementById("progress");
   var bar = document.getElementById("bar");
+  var stage = document.querySelector(".stage");
 
   var position = 0, duration = 0, playing = false, since = 0;
   var lastArt = null;
@@ -158,10 +159,32 @@
     document.documentElement.style.setProperty("--fade", ms + "ms");
   }
 
+  // Nine positions inside the source box, matching the "Centering" property.
+  // The plugin validates the value too; anything unknown falls back to centre.
+  var ANCHORS = {
+    "top-left": ["flex-start", "flex-start"],
+    "top": ["flex-start", "center"],
+    "top-right": ["flex-start", "flex-end"],
+    "left": ["center", "flex-start"],
+    "center": ["center", "center"],
+    "right": ["center", "flex-end"],
+    "bottom-left": ["flex-end", "flex-start"],
+    "bottom": ["flex-end", "center"],
+    "bottom-right": ["flex-end", "flex-end"]
+  };
+
+  function applyAnchor(options) {
+    var key = options && options.anchor;
+    var pair = Object.prototype.hasOwnProperty.call(ANCHORS, key) ? ANCHORS[key] : ANCHORS.center;
+    stage.style.alignItems = pair[0];
+    stage.style.justifyContent = pair[1];
+  }
+
   function onUpdate(event) {
     var d = event.detail || {};
     var options = d.options || {};
     applyFade(options);
+    applyAnchor(options);
     lastUpdateAt = Date.now();
     playing = d.playing === true;
     position = Number(d.positionMs) || 0;

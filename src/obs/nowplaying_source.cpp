@@ -38,6 +38,7 @@
 
 #define SETTING_THEME "theme"
 #define SETTING_SIZE "size"
+#define SETTING_ANCHOR "anchor"
 #define SETTING_CONTENT "content"
 #define SETTING_FADE "fade_ms"
 #define SETTING_SOURCE_FILTER "source_filter"
@@ -56,6 +57,7 @@ constexpr int32_t kDefaultPollMs = 200;
 constexpr int32_t kDefaultFadeMs = 400;
 constexpr const char *kDefaultTheme = "default";
 constexpr const char *kDefaultSize = "medium";
+constexpr const char *kDefaultAnchor = "center";
 constexpr const char *kDefaultContent = "music";
 // Re-send the current state even when it did not change. The overlay page can
 // finish loading (or be reloaded by OBS) after the first publish, and a paused
@@ -103,6 +105,25 @@ int32_t read_fade(obs_data_t *settings)
   return std::clamp(fade, 0, 5000);
 }
 
+// Anchors understood by every theme: four corners, four sides and the centre.
+// An unknown value (a hand-edited config) falls back to centre so the card can
+// never be pinned outside the box.
+const char *const kAnchors[] = {
+    "top-left",    "top",    "top-right",
+    "left",        "center", "right",
+    "bottom-left", "bottom", "bottom-right",
+};
+
+std::string read_anchor(obs_data_t *settings)
+{
+  const char *raw = obs_data_get_string(settings, SETTING_ANCHOR);
+  const std::string value = raw ? raw : "";
+  for (const char *anchor : kAnchors)
+    if (value == anchor)
+      return value;
+  return kDefaultAnchor;
+}
+
 struct OverlayOptions {
   bool artwork{true};
   bool album{true};
@@ -110,6 +131,8 @@ struct OverlayOptions {
   bool status{true};
   bool progress{true};
   int32_t fade_ms{kDefaultFadeMs};
+  // Where the card sits inside the source box. Themes know the same nine names.
+  std::string anchor{kDefaultAnchor};
 };
 
 struct SourceData {
@@ -213,7 +236,8 @@ std::string build_state_json(const NowPlayingState &st, const OverlayOptions &op
   j += std::string(",\"source\":") + (opt.source ? "true" : "false");
   j += std::string(",\"status\":") + (opt.status ? "true" : "false");
   j += std::string(",\"progress\":") + (opt.progress ? "true" : "false");
-  j += ",\"fadeMs\":" + std::to_string(opt.fade_ms > 0 ? opt.fade_ms : 0) + "}";
+  j += ",\"fadeMs\":" + std::to_string(opt.fade_ms > 0 ? opt.fade_ms : 0);
+  j += ",\"anchor\":\"" + json_escape(opt.anchor) + "\"}";
   j += "}";
   return j;
 }
@@ -1033,6 +1057,7 @@ void *create(obs_data_t *settings, obs_source_t *source)
   sd->options.status = obs_data_get_bool(settings, SETTING_SHOW_STATUS);
   sd->options.progress = obs_data_get_bool(settings, SETTING_SHOW_PROGRESS);
   sd->options.fade_ms = read_fade(settings);
+  sd->options.anchor = read_anchor(settings);
 
   sd->theme_url = resolve_theme_with_fallback(sd->theme);
   ensure_browser(sd);
@@ -1113,6 +1138,7 @@ void update(void *data, obs_data_t *settings)
   sd->options.status = obs_data_get_bool(settings, SETTING_SHOW_STATUS);
   sd->options.progress = obs_data_get_bool(settings, SETTING_SHOW_PROGRESS);
   sd->options.fade_ms = read_fade(settings);
+  sd->options.anchor = read_anchor(settings);
 
   // Force a republish with the new options on the next worker tick.
   sd->last_json.clear();
@@ -1122,6 +1148,7 @@ void get_defaults(obs_data_t *settings)
 {
   obs_data_set_default_string(settings, SETTING_THEME, kDefaultTheme);
   obs_data_set_default_string(settings, SETTING_SIZE, kDefaultSize);
+  obs_data_set_default_string(settings, SETTING_ANCHOR, kDefaultAnchor);
   obs_data_set_default_string(settings, SETTING_CONTENT, kDefaultContent);
   obs_data_set_default_int(settings, SETTING_FADE, kDefaultFadeMs);
   obs_data_set_default_string(settings, SETTING_SOURCE_FILTER, "");
@@ -1157,6 +1184,19 @@ obs_properties_t *get_properties(void *data)
   obs_property_list_add_string(size, obs_module_text("SizeSmall"), "small");
   obs_property_list_add_string(size, obs_module_text("SizeMedium"), "medium");
   obs_property_list_add_string(size, obs_module_text("SizeLarge"), "large");
+
+  obs_property_t *anchor = obs_properties_add_list(
+      props, SETTING_ANCHOR, obs_module_text("Anchor"), OBS_COMBO_TYPE_LIST,
+      OBS_COMBO_FORMAT_STRING);
+  obs_property_list_add_string(anchor, obs_module_text("AnchorTopLeft"), "top-left");
+  obs_property_list_add_string(anchor, obs_module_text("AnchorTop"), "top");
+  obs_property_list_add_string(anchor, obs_module_text("AnchorTopRight"), "top-right");
+  obs_property_list_add_string(anchor, obs_module_text("AnchorLeft"), "left");
+  obs_property_list_add_string(anchor, obs_module_text("AnchorCenter"), "center");
+  obs_property_list_add_string(anchor, obs_module_text("AnchorRight"), "right");
+  obs_property_list_add_string(anchor, obs_module_text("AnchorBottomLeft"), "bottom-left");
+  obs_property_list_add_string(anchor, obs_module_text("AnchorBottom"), "bottom");
+  obs_property_list_add_string(anchor, obs_module_text("AnchorBottomRight"), "bottom-right");
 
   obs_property_t *content = obs_properties_add_list(
       props, SETTING_CONTENT, obs_module_text("Content"), OBS_COMBO_TYPE_LIST,

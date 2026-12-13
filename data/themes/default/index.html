@@ -235,6 +235,7 @@
   var sourceEl = document.getElementById("source");
   var progressEl = document.getElementById("progress");
   var barEl = document.getElementById("bar");
+  var overlay = document.querySelector(".overlay");
 
   var state = { positionMs: 0, durationMs: 0, playing: false, since: 0 };
   var lastKey = "";
@@ -247,6 +248,27 @@
     var ms = Number(options && options.fadeMs);
     if (!isFinite(ms) || ms < 0) ms = 400;
     document.documentElement.style.setProperty("--fade", ms + "ms");
+  }
+
+  // Nine positions inside the source box, matching the "Centering" property.
+  // The plugin validates the value too; anything unknown falls back to centre.
+  var ANCHORS = {
+    "top-left": ["flex-start", "flex-start"],
+    "top": ["flex-start", "center"],
+    "top-right": ["flex-start", "flex-end"],
+    "left": ["center", "flex-start"],
+    "center": ["center", "center"],
+    "right": ["center", "flex-end"],
+    "bottom-left": ["flex-end", "flex-start"],
+    "bottom": ["flex-end", "center"],
+    "bottom-right": ["flex-end", "flex-end"]
+  };
+
+  function applyAnchor(options) {
+    var key = options && options.anchor;
+    var pair = Object.prototype.hasOwnProperty.call(ANCHORS, key) ? ANCHORS[key] : ANCHORS.center;
+    overlay.style.alignItems = pair[0];
+    overlay.style.justifyContent = pair[1];
   }
 
   function show(on) {
@@ -279,6 +301,7 @@
     var playing = data.playing === true || data.status === "playing";
 
     applyFade(options);
+    applyAnchor(options);
     state.positionMs = Number(data.positionMs) || 0;
     state.durationMs = Number(data.durationMs) || 0;
     state.playing = playing;

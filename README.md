@@ -22,8 +22,9 @@ anything else that publishes a system media session.
   steal the overlay from music that keeps playing.
 - Overlay is an OBS browser source driven by private `browser_source` events, so
   any HTML/CSS theme works. Several themes ship in `data/themes/`.
-- Configurable in source properties: theme, source filter, poll interval, and
-  which fields to show (artwork, album, source app, state, progress).
+- Configurable in source properties: theme, size, centering, source filter,
+  poll interval, and which fields to show (artwork, album, source app, state,
+  progress).
 - UI and themes localized: English and Russian.
 - Display only: the plugin never controls playback and never sends data anywhere.
 - Optional HTTP adapters for players without a system media session (VLC,
