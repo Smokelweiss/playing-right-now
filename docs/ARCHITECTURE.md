@@ -62,8 +62,9 @@ the same browser) and exposes no per-session id or order. The worker keeps one
 candidate per app: playing wins over paused; on equal rank the session that
 started playing last wins; if both are still tied the session that is already
 on screen is kept, so the overlay never flips between two equally plausible
-windows from one poll to the next. Audio level cannot separate them because
-Core Audio reports it per app, not per session.
+windows from one poll to the next. Core Audio cannot separate the sessions
+either: it reports levels per process, so the app level is the loudest process
+sharing that AUMID (otherwise a silent profile would mask the playing one).
 
 The two sides name an app differently: SMTC reports an AppUserModelID, Core
 Audio reports a process id and its executable name. Browsers report an opaque
