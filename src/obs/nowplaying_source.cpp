@@ -413,6 +413,10 @@ void worker_loop(SourceData *sd)
   // Per app: the title and artist that were on screen last, see the
   // canonicalisation in the poll loop.
   std::map<std::string, std::pair<std::string, std::string>> canonical_titles;
+  // The raw spelling that was reported for a source when the canonicalisation
+  // last logged it. A paused web player repeats its last title on every poll,
+  // so without this the trace would repeat one line forever.
+  std::map<std::string, std::string> logged_variants;
 
   const auto probe_key = [](const NowPlayingState &st) {
     return st.source_id + "\x1f" + st.title + "\x1f" + st.artist;
@@ -491,13 +495,16 @@ void worker_loop(SourceData *sd)
           normalize_title(c.artist) == normalize_title(known->second.second);
       if (known != canonical_titles.end() && same_artist &&
           same_track_variant(c.title, known->second.first)) {
-        if (c.title != known->second.first)
+        if (c.title != known->second.first && logged_variants[c.source_id] != c.title) {
           trace("candidate title variant " + probe_label(c) + ": keeping '" +
                 known->second.first + "'");
+          logged_variants[c.source_id] = c.title;
+        }
         c.title = known->second.first;
         c.artist = known->second.second;
       } else if (c.status == PlaybackStatus::Playing) {
         canonical_titles[c.source_id] = {c.title, c.artist};
+        logged_variants.erase(c.source_id);
       }
     }
 
