@@ -117,8 +117,10 @@ Switching rules:
 - A challenger must lead the current source by `lead_margin` (2) for
   `switch_hold_ms` (1500 ms) before it takes over. A paused current source can
   always be challenged by something that starts playing.
-- When the current source pauses, it is kept for `pause_grace_ms` (1.5 s) so a
-  short pause does not hide the overlay. A track paused at its very end
+- When the current source pauses, it is kept for `pause_grace_ms` (3 s) so a
+  short pause does not hide the overlay and a same-tab track switch (the old
+  video pauses, the new media session arrives about 2.7 s later) does not
+  blink the overlay off and on. A track paused at its very end
   (`positionMs >= durationMs - 1000`) counts as finished and skips this grace.
 - When it stops (or a non-playing source disappears), the overlay clears after
   `stop_grace_ms` (0.8 s).

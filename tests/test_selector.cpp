@@ -135,12 +135,29 @@ PRN_TEST(selector_paused_source_does_not_keep_overlay_forever)
   selector.update({make("a", prn::PlaybackStatus::Playing, 40, 100)}, 100);
 
   auto paused = std::vector<prn::NowPlayingState>{make("a", prn::PlaybackStatus::Paused, 0, 100)};
-  const auto kept = selector.update(paused, 1599);
+  const auto kept = selector.update(paused, 3099);
   PRN_CHECK(!kept.cleared);
 
-  const auto cleared = selector.update(paused, 1601);
+  const auto cleared = selector.update(paused, 3101);
   PRN_CHECK(cleared.cleared);
   PRN_CHECK(selector.current_source().empty());
+}
+
+PRN_TEST(selector_keeps_source_while_player_switches_track)
+{
+  // Clicking a recommended video in the same tab pauses the old video and the
+  // new media session shows up about 2.7 s later. The grace must span that
+  // gap, otherwise the overlay blinks off and on on every track change.
+  prn::Selector selector;
+  selector.update({make("a", prn::PlaybackStatus::Playing, 40, 100)}, 100);
+
+  auto paused = std::vector<prn::NowPlayingState>{make("a", prn::PlaybackStatus::Paused, 0, 100)};
+  PRN_CHECK(!selector.update(paused, 2600).cleared);
+
+  auto next = std::vector<prn::NowPlayingState>{make("a", prn::PlaybackStatus::Playing, 40, 2900)};
+  const auto d = selector.update(next, 2900);
+  PRN_CHECK(!d.cleared);
+  PRN_CHECK(selector.current_source() == "a");
 }
 
 PRN_TEST(selector_finished_track_clears_with_stop_grace)

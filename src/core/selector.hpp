@@ -13,8 +13,8 @@
  *   Fresh metadata          +1
  *   User priority           -inf / +inf (ignore / pin)
  * Switch only when the challenger leads by >= 2 for >= switch_hold_ms.
- * Pause keeps the current source for pause_grace_ms, stop clears after
- * stop_grace_ms.
+ * Pause keeps the current source for pause_grace_ms (long enough to survive a
+ * same-tab track switch), stop clears after stop_grace_ms.
  */
 #pragma once
 
@@ -30,7 +30,7 @@ struct SelectorConfig {
   int32_t audio_threshold = 8;
   int32_t fresh_metadata_ms = 15000;
   int32_t switch_hold_ms = 1500;
-  int32_t pause_grace_ms = 1500;
+  int32_t pause_grace_ms = 3000;
   int32_t stop_grace_ms = 800;
   int32_t lead_margin = 2;
 };
