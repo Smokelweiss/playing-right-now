@@ -95,28 +95,36 @@ PlaybackStatus map_status(wmc::GlobalSystemMediaTransportControlsSessionPlayback
   }
 }
 
-// SMTC exposes an app AUMID ("Spotify.exe", "MicrosoftZuneMusic.exe", or an
-// opaque hash for Firefox/LibreWolf). Core Audio exposes the executable name
-// and, since the process owner is known, its AppUserModelID. The id is the
-// precise link; the executable name remains a fallback for apps whose process
-// has no AUMID and whose SMTC id is the image name.
-bool matches_app(const std::string &app_id, const coreaudio::AppAudio &audio)
+// 0 = not this app, 1 = fuzzy (substring) match, 2 = exact executable name,
+// 3 = exact AppUserModelID. A higher score wins when several processes share the
+// same id, so a louder unrelated process that merely contains the SMTC id as a
+// substring cannot lend its peak to the candidate.
+int app_match_score(const std::string &app_id, const coreaudio::AppAudio &audio)
 {
   if (audio.pid <= 0)
-    return false;
+    return 0;
   const std::string wanted = to_lower_ascii(app_id);
   if (wanted.empty())
-    return false;
+    return 0;
+  int score = 0;
   if (!audio.aumid.empty()) {
     const std::string id = to_lower_ascii(audio.aumid);
-    if (id == wanted || wanted.find(id) != std::string::npos ||
-        id.find(wanted) != std::string::npos)
-      return true;
+    if (id == wanted)
+      return 3;
+    if (wanted.find(id) != std::string::npos || id.find(wanted) != std::string::npos)
+      score = 1;
   }
   if (audio.exe_name.empty())
-    return false;
+    return score;
   const std::string exe = to_lower_ascii(audio.exe_name);
-  return wanted.find(exe) != std::string::npos || exe.find(wanted) != std::string::npos;
+  const std::string stem = exe.size() > 4 && exe.compare(exe.size() - 4, 4, ".exe") == 0
+                               ? exe.substr(0, exe.size() - 4)
+                               : exe;
+  if (stem == wanted || exe == wanted)
+    return 2;
+  if (wanted.find(exe) != std::string::npos || exe.find(wanted) != std::string::npos)
+    return score > 0 ? score : 1;
+  return score;
 }
 
 } // namespace
@@ -330,28 +338,25 @@ class SmtcService final : public DetectionService {
       trace("audio snapshot begin");
       const auto audio = coreaudio::snapshot();
       trace("audio snapshot done");
-      if (std::getenv("PRN_TRACE")) {
-        for (const auto &app : audio)
-          std::fprintf(stderr, "[trace] audio pid=%d exe='%s' aumid='%s' peak=%d active=%d\n",
-                       app.pid, app.exe_name.c_str(), app.aumid.c_str(), app.peak,
-                       app.active ? 1 : 0);
-        std::fflush(stderr);
-      }
       for (auto &st : out) {
         // Several processes can share one AUMID (two browser profiles), so the
         // app's audio level is the loudest matching process, not the first one
         // in enumeration order (that may be the silent profile).
         const coreaudio::AppAudio *loudest = nullptr;
-        for (const auto &app : audio)
-          if (matches_app(st.app_id, app) && (!loudest || app.peak > loudest->peak))
+        int best_score = 0;
+        for (const auto &app : audio) {
+          const int score = app_match_score(st.app_id, app);
+          if (score == 0)
+            continue;
+          if (!loudest || score > best_score || (score == best_score && app.peak > loudest->peak)) {
             loudest = &app;
+            best_score = score;
+          }
+        }
         if (loudest) {
           st.pid = loudest->pid;
           st.audio_level = loudest->peak;
         }
-        if (std::getenv("PRN_TRACE"))
-          std::fprintf(stderr, "[trace] match app='%s' pid=%d audio=%d\n", st.app_id.c_str(),
-                       st.pid, st.audio_level);
         if (st.title.empty())
           st.valid = false; // a session without media is not a candidate
         if (st.valid)

@@ -171,6 +171,10 @@ PRN_TEST(track_title_drops_repeated_artist)
   // The separator may be glued to the last artist word.
   PRN_CHECK(prn::strip_artist_prefix("Rick Astley- Never Gonna Give You Up",
                                      "Rick Astley") == "Never Gonna Give You Up");
+  // Glued typographic dash, no space around it.
+  PRN_CHECK(prn::strip_artist_prefix("Rick Astley\u2014Never Gonna Give You Up",
+                                     "Rick Astley") == "Never Gonna Give You Up");
+  PRN_CHECK(prn::strip_artist_prefix("Kino-Gruppa Krovi", "Kino") == "Gruppa Krovi");
   // Without a separator the word after the artist is part of the title.
   PRN_CHECK(prn::strip_artist_prefix("Rick Astley Never Gonna Give You Up",
                                      "Rick Astley") == "Rick Astley Never Gonna Give You Up");

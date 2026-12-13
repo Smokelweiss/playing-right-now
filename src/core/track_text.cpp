@@ -130,8 +130,34 @@ std::string strip_artist_prefix(const std::string &title, const std::string &art
       return title;
     const std::vector<std::string> word_norm =
         words_of(normalize_title(title.substr(word_start, pos - word_start)));
-    if (word_norm.empty() || word_norm.size() > artist_words.size() - artist_index)
-      return title;
+    if (word_norm.empty() || word_norm.size() > artist_words.size() - artist_index) {
+      // The artist can be glued to the rest with an unspaced dash
+      // ("Rick Astley—Never Gonna Give You Up"): the raw word then carries
+      // more words than the artist has left. Split at the first separator whose
+      // left side is exactly the remaining artist.
+      std::size_t cut = std::string::npos;
+      for (std::size_t at = word_start + 1; at < pos;) {
+        const std::size_t sep = separator_length(title, at);
+        if (sep == 0) {
+          ++at;
+          continue;
+        }
+        const auto prefix =
+            words_of(normalize_title(title.substr(word_start, at - word_start)));
+        if (!prefix.empty() && artist_index + prefix.size() == artist_words.size() &&
+            std::equal(prefix.begin(), prefix.end(), artist_words.begin() + artist_index)) {
+          cut = at;
+          break;
+        }
+        at += sep;
+      }
+      if (cut == std::string::npos)
+        return title;
+      pos = cut + separator_length(title, cut);
+      separator_consumed = true;
+      artist_index = artist_words.size();
+      break;
+    }
     // One raw word can normalise to several ("Jay-Z" -> "jay z"), so match a
     // slice of the artist, not one word.
     for (std::size_t offset = 0; offset < word_norm.size(); ++offset)

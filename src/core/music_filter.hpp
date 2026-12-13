@@ -23,4 +23,9 @@ enum class MusicVerdict {
 
 MusicVerdict classify_music(const NowPlayingState &state);
 
+// True when the app name/id is a browser, whose SMTC sessions represent tabs.
+// The check is case-insensitive; callers may pass the raw concatenation of the
+// app name, app id and source id.
+bool is_browser_app(const std::string &app);
+
 } // namespace prn

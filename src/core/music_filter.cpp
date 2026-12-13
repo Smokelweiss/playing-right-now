@@ -26,27 +26,6 @@ bool contains(const std::string &text, const char *needle)
   return text.find(needle) != std::string::npos;
 }
 
-// Browsers publish SMTC sessions for every tab that plays audio, including
-// ordinary videos. No other app class needs the heuristic.
-//
-// Mozilla-derived browsers (Firefox, LibreWolf, Waterfox) report an opaque
-// Application User Model ID instead of a readable name, and private windows
-// append ";PrivateBrowsingAUMID". The hashes below are the AUMIDs those
-// builds register with Windows (checked with Get-StartApps).
-bool is_browser(const std::string &app)
-{
-  return contains(app, "chrome") || contains(app, "chromium") ||
-         contains(app, "msedge") || contains(app, "edge") ||
-         contains(app, "firefox") || contains(app, "librewolf") ||
-         contains(app, "waterfox") || contains(app, "opera") ||
-         contains(app, "brave") || contains(app, "vivaldi") ||
-         contains(app, "yandexbrowser") || contains(app, "safari") ||
-         contains(app, "privatebrowsingaumid") ||
-         contains(app, "83c1c0f3fa8524b1") || // LibreWolf
-         contains(app, "ca9422711ae1a81c") || // Firefox Developer Edition
-         contains(app, "308046b0af4a39cb");   // Firefox
-}
-
 // The extension host stores the page hostname in `web_host` (and in `appId`
 // when the session came straight from the extension); it looks like
 // "music.youtube.com" (no scheme, no path).
@@ -97,13 +76,35 @@ std::string page_category(const NowPlayingState &state)
 
 } // namespace
 
+// Browsers publish SMTC sessions for every tab that plays audio, including
+// ordinary videos. No other app class needs the heuristic.
+//
+// Mozilla-derived browsers (Firefox, LibreWolf, Waterfox) report an opaque
+// Application User Model ID instead of a readable name, and private windows
+// append ";PrivateBrowsingAUMID". The hashes below are the AUMIDs those
+// builds register with Windows (checked with Get-StartApps).
+bool is_browser_app(const std::string &app)
+{
+  const std::string id = lower_ascii(app);
+  return contains(id, "chrome") || contains(id, "chromium") ||
+         contains(id, "msedge") || contains(id, "edge") ||
+         contains(id, "firefox") || contains(id, "librewolf") ||
+         contains(id, "waterfox") || contains(id, "opera") ||
+         contains(id, "brave") || contains(id, "vivaldi") ||
+         contains(id, "yandexbrowser") || contains(id, "safari") ||
+         contains(id, "privatebrowsingaumid") ||
+         contains(id, "83c1c0f3fa8524b1") || // LibreWolf
+         contains(id, "ca9422711ae1a81c") || // Firefox Developer Edition
+         contains(id, "308046b0af4a39cb");   // Firefox
+}
+
 MusicVerdict classify_music(const NowPlayingState &state)
 {
   const std::string app =
       lower_ascii(state.app_name + " " + state.app_id + " " + state.source_id);
   const std::string media_type = lower_ascii(state.media_type);
 
-  if (!is_browser(app)) {
+  if (!is_browser_app(app)) {
     // Windows already classifies what a desktop player streams. A player
     // showing a movie or a still image is not music; everything else is.
     return media_type == "video" || media_type == "image"
