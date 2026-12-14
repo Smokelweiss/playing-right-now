@@ -47,6 +47,18 @@ process; the AppleScript fallback is limited to Spotify and Music.
 
 ## Install
 
+The shortest path on Windows is the setup executable from the release page
+(`playing-right-now-<version>-windows-x64-setup.exe`):
+
+1. Close OBS.
+2. Run the setup and follow the wizard. It installs the plugin into
+   `C:\ProgramData\obs-studio\plugins\playing-right-now\` and registers an
+   uninstaller in **Apps & features**.
+3. Start OBS, add a source of type **Playing Right Now**.
+4. Choose a theme in the source properties if you do not want the default.
+
+Manual install from the archive:
+
 1. Close OBS.
 2. Unpack the release archive into the OBS plugin directory:
    - Windows: `C:\ProgramData\obs-studio\plugins\playing-right-now\`
