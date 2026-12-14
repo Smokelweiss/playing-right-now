@@ -237,7 +237,11 @@
   var barEl = document.getElementById("bar");
   var overlay = document.querySelector(".overlay");
 
-  var state = { positionMs: 0, durationMs: 0, playing: false, since: 0 };
+  // Progress is driven by a local anchor instead of the raw sample: players
+  // report a coarse position every couple of seconds and may briefly drop the
+  // duration, so re-anchoring on every message made the bar jump, stall and
+  // disappear. It now runs on the wall clock and re-syncs only on seeks.
+  var progressState = { key: "", posMs: 0, at: 0, durationMs: 0, durationSeenAt: 0, playing: false };
   var lastKey = "";
   var lastArtwork = null;
   var lastUpdateAt = 0;
@@ -302,10 +306,37 @@
 
     applyFade(options);
     applyAnchor(options);
-    state.positionMs = Number(data.positionMs) || 0;
-    state.durationMs = Number(data.durationMs) || 0;
-    state.playing = playing;
-    state.since = performance.now();
+
+    // Progress model. Masks are near the same value on every message, so the
+    // anchor is only moved when the player reports a seek or catches up; a
+    // backward step of a second or two is sampling noise and is ignored.
+    var now = performance.now();
+    var trackKey = [data.sourceId || "", data.title || "", data.artist || ""].join("\u0000");
+    var incomingPos = Number(data.positionMs) || 0;
+    var incomingDur = Number(data.durationMs) || 0;
+    if (trackKey !== progressState.key) {
+      progressState.key = trackKey;
+      progressState.posMs = incomingPos;
+      progressState.durationMs = incomingDur;
+      progressState.durationSeenAt = incomingDur > 0 ? now : 0;
+    } else {
+      var running = progressState.posMs +
+          (progressState.playing ? Math.max(0, now - progressState.at) : 0);
+      if (incomingPos <= 0 && running >= 3000)
+        incomingPos = running; // "position unknown" must not rewind the bar
+      if (Math.abs(incomingPos - running) > 3000)
+        progressState.posMs = incomingPos; // a seek
+      else if (incomingPos > running)
+        progressState.posMs = incomingPos; // a late sample caught up
+      else
+        progressState.posMs = running; // keep the smooth estimate
+      if (incomingDur > 0) {
+        progressState.durationMs = incomingDur;
+        progressState.durationSeenAt = now;
+      }
+    }
+    progressState.at = now;
+    progressState.playing = playing;
     lastUpdateAt = Date.now();
 
     card.classList.toggle("paused", !playing);
@@ -332,9 +363,9 @@
       artBox.classList.add("hidden");
     }
 
-    var hasProgress = options.progress !== false && state.durationMs > 0;
+    var durationRecent = incomingDur > 0 || now - progressState.durationSeenAt < 10000;
+    var hasProgress = options.progress !== false && progressState.durationMs > 0 && durationRecent;
     progressEl.classList.toggle("hidden", !hasProgress);
-    if (!hasProgress) barEl.style.width = "0%";
 
     var key = [data.sourceId || "", data.title || "", data.artist || ""].join("\u0000");
     if (key !== lastKey) {
@@ -351,6 +382,7 @@
     lastKey = "";
     lastArtwork = null;
     lastUpdateAt = 0;
+    progressState = { key: "", posMs: 0, at: 0, durationMs: 0, durationSeenAt: 0, playing: false };
     show(false);
   }
 
@@ -365,12 +397,12 @@
   }, 1500);
 
   function frame() {
-    if (state.durationMs > 0) {
-      var elapsed = state.playing ? performance.now() - state.since : 0;
-      var position = Math.min(state.durationMs, state.positionMs + elapsed);
-      barEl.style.width = ((position / state.durationMs) * 100).toFixed(2) + "%";
-    } else {
-      barEl.style.width = "0%";
+    var now = performance.now();
+    if (progressState.durationMs > 0) {
+      var elapsed = progressState.playing ? Math.max(0, now - progressState.at) : 0;
+      var position = Math.max(0, progressState.posMs + elapsed);
+      position = Math.min(progressState.durationMs, position);
+      barEl.style.width = ((position / progressState.durationMs) * 100).toFixed(2) + "%";
     }
     requestAnimationFrame(frame);
   }

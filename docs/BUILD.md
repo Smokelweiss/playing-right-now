@@ -120,10 +120,15 @@ see [extension/README.md](../extension/README.md).
 ```powershell
 .\build\rundir\RelWithDebInfo\bin\playing-right-now-cli.exe --once
 .\build\rundir\RelWithDebInfo\bin\playing-right-now-cli.exe --watch --interval 250
+.\build\rundir\RelWithDebInfo\bin\playing-right-now-cli.exe --watch --all --interval 250
 ```
 
 It prints one line per state change and is the fastest way to check a backend
-without starting OBS.
+without starting OBS. `--all` prints one `SESSION` line per raw session instead
+of the selected one - browsers expose several sessions under one app id, so that
+is the only way to watch a single tab's position and duration. `PRN_TRACE=1`
+adds the raw timeline each backend read, which is how the interpolation in
+`core/timeline.hpp` is checked against a real player.
 
 ## Delegate
 

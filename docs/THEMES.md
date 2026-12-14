@@ -69,6 +69,13 @@ if the overlay must look right at any size.
    media plays, so rebuilding the DOM on every event restarts any running
    marquee; the bundled themes compare a content key and skip unchanged text.
    Scroll content that does not fit instead of silently cutting it off.
+9. Drive the progress bar from a local anchor, not from the raw sample. Players
+   report a coarse `positionMs` (Spotify about once a second, browsers only on
+   play/pause/seek) and may drop `durationMs` for a poll or two. Re-anchoring on
+   every event makes the bar trail, stutter and vanish: keep `positionMs` +
+   `performance.now()`, advance it while `playing`, re-anchor only when the
+   sample moved by more than three seconds or the track changed, and keep the
+   last duration for a few seconds before hiding the bar.
 
 ## Localization
 

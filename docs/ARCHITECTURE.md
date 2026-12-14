@@ -59,12 +59,18 @@ is exposed as `audio_level` (0–100) and fed into the selector score.
 
 Windows can report several sessions for one AUMID (two windows or profiles of
 the same browser) and exposes no per-session id or order. The worker keeps one
-candidate per app: playing wins over paused; on equal rank the session that
-started playing last wins; if both are still tied the session that is already
-on screen is kept, so the overlay never flips between two equally plausible
-windows from one poll to the next. Core Audio cannot separate the sessions
-either: it reports levels per process, so the app level is the loudest process
-sharing that AUMID (otherwise a silent profile would mask the playing one).
+candidate per app: playing wins over paused; a session that publishes a real
+timeline (`durationMs > 0`) wins over one that does not, because a live stream
+or an ad reports `0/0` and would otherwise blank the progress bar while a real
+track plays; on equal rank the session that started playing last wins; if both
+are still tied the session that is already on screen is kept, so the overlay
+never flips between two equally plausible windows from one poll to the next.
+Core Audio cannot separate the sessions either: it reports levels per process,
+so the app level is the loudest process sharing that AUMID (otherwise a silent
+profile would mask the playing one). Position estimates and cached covers are
+keyed by app *and* track (`core/timeline.hpp`, `smtc_source.cpp`): with a single
+key per app id, every refresh of one tab evicted the other tab's entry, which
+froze and rewound the bar.
 
 The two sides name an app differently: SMTC reports an AppUserModelID, Core
 Audio reports a process id and its executable name. Browsers report an opaque
@@ -83,9 +89,20 @@ overlay needs no second request. Streaming order matters: `DataReader.ReadBuffer
 on a reader that was never filled throws `E_BOUNDS` (`0x8000000B`), which silently
 dropped every cover; the backend now calls `LoadAsync` until the whole stream is
 loaded and only then reads the buffer. Since that costs a stream copy plus a
-base64 encode, the bitmap is cached per session and re-read only when the track
+base64 encode, the bitmap is cached per track and re-read only when the track
 metadata changes; a player that has published no bitmap yet is retried every
 four seconds.
+
+Players publish their timeline in coarse steps: Spotify rewrites the position
+about once a second, browsers only when playback starts, pauses or seeks. The
+raw value is therefore never forwarded as-is. `core/timeline.hpp` keeps a
+free-running estimate per session and track: it starts at the player's sample,
+advances with a monotonic clock while the player is playing, absorbs a late
+sample forward, follows a real seek (the published position changed by more than
+three seconds), and keeps the last known duration when a player drops it. A
+repeated old sample, or `0/0` reported mid-track, never rewinds or blanks the
+bar. Anything not refreshed for ten minutes is forgotten, so a session that
+briefly disappears from `GetSessions()` keeps its estimate.
 
 Opt-in tracing: set `PRN_TRACE=1` in the OBS environment to get per-session
 diagnostics on stderr.
@@ -269,7 +286,9 @@ artist, album, artwork, options) counts as a change. `positionMs` and
 would receive an event every 100 ms, restarting theme animations. A heartbeat
 re-sends the full payload every 2 s so progress stays current and a reloaded
 page recovers. The exact `positionMs` between heartbeats is interpolated by
-the theme.
+the theme, and the theme uses the same rules as `core/timeline.hpp`: a sample
+that is behind the running estimate by less than three seconds is ignored, so a
+heartbeat can never make the bar jump backwards.
 
 ## Overlay diagnostics
 

@@ -165,7 +165,10 @@
   var bar = document.getElementById("bar");
   var stage = document.querySelector(".stage");
 
-  var position = 0, duration = 0, playing = false, since = 0;
+  // Progress runs on a local anchor: the player reports a coarse position and
+  // may drop the duration for a poll or two, which used to make the bar jump
+  // and vanish. See onUpdate().
+  var progressState = { key: null, posMs: 0, at: 0, durationMs: 0, durationSeenAt: 0, playing: false };
   var lastArt = null;
   var lastKey = null;
   var lastUpdateAt = 0;
@@ -223,10 +226,35 @@
     applyFade(options);
     applyAnchor(options);
     lastUpdateAt = Date.now();
-    playing = d.playing === true;
-    position = Number(d.positionMs) || 0;
-    duration = Number(d.durationMs) || 0;
-    since = performance.now();
+    var playing = d.playing === true;
+
+    var now = performance.now();
+    var trackKey = [d.sourceId || "", d.title || "", d.artist || ""].join("\u0000");
+    var incomingPos = Number(d.positionMs) || 0;
+    var incomingDur = Number(d.durationMs) || 0;
+    if (trackKey !== progressState.key) {
+      progressState.key = trackKey;
+      progressState.posMs = incomingPos;
+      progressState.durationMs = incomingDur;
+      progressState.durationSeenAt = incomingDur > 0 ? now : 0;
+    } else {
+      var running = progressState.posMs +
+          (progressState.playing ? Math.max(0, now - progressState.at) : 0);
+      if (incomingPos <= 0 && running >= 3000)
+        incomingPos = running;
+      if (Math.abs(incomingPos - running) > 3000)
+        progressState.posMs = incomingPos;
+      else if (incomingPos > running)
+        progressState.posMs = incomingPos;
+      else
+        progressState.posMs = running;
+      if (incomingDur > 0) {
+        progressState.durationMs = incomingDur;
+        progressState.durationSeenAt = now;
+      }
+    }
+    progressState.at = now;
+    progressState.playing = playing;
 
     // Rebuild the caption only when its text changes; position updates arrive
     // every two seconds and must not reset the marquees.
@@ -254,7 +282,9 @@
       art.classList.remove("has-art");
     }
 
-    progress.classList.toggle("hidden", !(options.progress !== false && duration > 0));
+    var durationRecent = incomingDur > 0 || now - progressState.durationSeenAt < 10000;
+    progress.classList.toggle("hidden",
+        !(options.progress !== false && progressState.durationMs > 0 && durationRecent));
     tile.classList.toggle("paused", !playing);
     tile.classList.add("on");
   }
@@ -264,6 +294,7 @@
     lastArt = null;
     lastKey = null;
     lastUpdateAt = 0;
+    progressState = { key: null, posMs: 0, at: 0, durationMs: 0, durationSeenAt: 0, playing: false };
     bar.style.width = "0%";
   }
 
@@ -277,9 +308,11 @@
   }, 1500);
 
   function frame() {
-    if (duration > 0) {
-      var now = position + (playing ? performance.now() - since : 0);
-      bar.style.width = (Math.min(1, now / duration) * 100).toFixed(2) + "%";
+    if (progressState.durationMs > 0) {
+      var elapsed = progressState.playing ? Math.max(0, performance.now() - progressState.at) : 0;
+      var position = Math.max(0, progressState.posMs + elapsed);
+      position = Math.min(progressState.durationMs, position);
+      bar.style.width = ((position / progressState.durationMs) * 100).toFixed(2) + "%";
     }
     requestAnimationFrame(frame);
   }

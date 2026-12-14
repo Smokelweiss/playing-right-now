@@ -84,6 +84,7 @@ add_library(prn-core STATIC
   src/core/overlay_hold.cpp
   src/core/youtube_music.cpp
   src/core/track_text.cpp
+  src/core/timeline.cpp
   src/core/json_lite.cpp
   src/core/http_client.cpp
   src/core/lookup_process.cpp

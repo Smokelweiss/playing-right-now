@@ -424,7 +424,11 @@ void worker_loop(SourceData *sd)
   int64_t empty_since_ms = 0;
   std::string artwork_raw;
   std::string artwork_escaped;
-  std::string looked_up_title;
+  // A failed lookup is retried by the lookup cache every 30 s; the log line is
+  // throttled per title for five minutes. Without that, two nearby sessions
+  // (a stream tab and an ad) rewrote a single "last title" flag on every poll
+  // and printed the same warning ten times a second.
+  std::map<std::string, int64_t> lookup_failure_logged_ms;
   std::string selected_label;
   std::string logged_content;
   std::string last_filter;
@@ -671,19 +675,23 @@ void worker_loop(SourceData *sd)
                   std::to_string(lookup_ms) + " ms");
           }
           if (outcome != LookupOutcome::Music) {
-            if (outcome == LookupOutcome::Unknown &&
-                looked_up_title != normalize_title(c.title)) {
-              looked_up_title = normalize_title(c.title);
-              blog(LOG_WARNING,
-                   "[playing-right-now] YouTube music lookup failed for '%s' "
-                   "(artist '%s'): %s; the track stays hidden until the lookup "
-                   "succeeds",
-                   c.title.c_str(), c.artist.c_str(),
-                   sd->youtube_lookup.last_error().c_str());
+            if (outcome == LookupOutcome::Unknown) {
+              const std::string key = normalize_title(c.title);
+              const int64_t now = steady_ms();
+              const auto logged = lookup_failure_logged_ms.find(key);
+              if (logged == lookup_failure_logged_ms.end() ||
+                  now - logged->second >= 5 * 60 * 1000) {
+                lookup_failure_logged_ms[key] = now;
+                blog(LOG_WARNING,
+                     "[playing-right-now] YouTube music lookup failed for '%s' "
+                     "(artist '%s'): %s; the track stays hidden until the lookup "
+                     "succeeds",
+                     c.title.c_str(), c.artist.c_str(),
+                     sd->youtube_lookup.last_error().c_str());
+              }
             }
             continue;
           }
-          looked_up_title = normalize_title(c.title);
         }
       } else {
         set_music("all content, no music filter");
@@ -692,15 +700,29 @@ void worker_loop(SourceData *sd)
       accepted.push_back(c);
     }
 
+    // The dedupe map is the only unbounded part of the loop above; titles
+    // repeat, so this is a safety valve rather than a normal path.
+    if (lookup_failure_logged_ms.size() > 64)
+      lookup_failure_logged_ms.clear();
+
     // One app can expose several SMTC sessions at once (two browser windows or
     // two profiles) and Windows only tells us their shared AUMID. Keep the
     // session that is actually playing; otherwise the selector, the trace and
     // the overlay would each pick a different one of them.
     if (accepted.size() > 1) {
       const auto rank = [](const NowPlayingState &st) {
+        int r = 0;
         if (st.status == PlaybackStatus::Playing)
-          return 4;
-        return st.status == PlaybackStatus::Paused ? 1 : 0;
+          r += 4;
+        else if (st.status == PlaybackStatus::Paused)
+          r += 1;
+        // A session that publishes a real timeline is the one the progress bar
+        // and the identity checks can work with: a 0/0 session is a live
+        // stream, an ad, or a player that never published seek data, and it
+        // must not win over a real track that is playing at the same time.
+        if (st.duration_ms > 0)
+          r += 2;
+        return r;
       };
       const auto started_at = [&](const NowPlayingState &st) {
         const auto it = probes.find(probe_key(st));
@@ -955,7 +977,11 @@ void worker_loop(SourceData *sd)
       if (!stale_paused && (state_changed || force_publish || heartbeat) && sd->browser) {
         const bool was_published = published;
         publish(sd, json, false);
-        sd->last_json = identity;
+        // The exact frame the overlay received, with the position the plugin
+        // computed; this is what a timing complaint has to be measured against.
+        trace("overlay: frame pos=" + std::to_string(current->position_ms) + "/" +
+              std::to_string(current->duration_ms) + " status=" +
+              status_to_string(current->status));        sd->last_json = identity;
         last_full_json = json;
         last_publish_ms = now;
         published = true;

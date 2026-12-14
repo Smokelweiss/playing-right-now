@@ -10,6 +10,7 @@ add_executable(prn-tests
   test_music.cpp
   test_hold.cpp
   test_json.cpp
+  test_timeline.cpp
 )
 target_link_libraries(prn-tests PRIVATE prn-core)
 if(WIN32)

@@ -12,6 +12,7 @@
  */
 #include "platform_interface.hpp"
 
+#include "core/timeline.hpp"
 #include "core/track_text.hpp"
 #include "platform/win/core_audio.hpp"
 
@@ -40,6 +41,11 @@ namespace prn {
 namespace {
 
 constexpr UINT kRefreshIntervalMs = 500;
+
+// A session can disappear from GetSessions() for a poll or two (a page reload,
+// a metadata rewrite). Its cover and position estimate must survive that long
+// or every hiccup would restart the progress bar from the stale player value.
+constexpr int64_t kCacheRetentionMs = 10 * 60 * 1000;
 
 // SMTC thumbnails are album covers of a few dozen kilobytes; anything beyond
 // this cap is not worth base64-inflating into the overlay JSON.
@@ -180,8 +186,13 @@ class SmtcService final : public DetectionService {
     for (auto &st : snapshot) {
       if (st.status == PlaybackStatus::Playing) {
         const int64_t elapsed = now_ms - sampled_at_;
-        if (elapsed > 0 && elapsed < 2000)
+        // A refresh normally happens every 500 ms; a longer gap (a busy audio
+        // snapshot, a slow WinRT call) must not freeze the progress bar, so the
+        // estimate keeps running and is only bounded by the track duration.
+        if (elapsed > 0 && elapsed < 10000)
           st.position_ms += elapsed;
+        if (st.duration_ms > 0 && st.position_ms > st.duration_ms)
+          st.position_ms = st.duration_ms;
       }
     }
     return snapshot;
@@ -236,7 +247,11 @@ class SmtcService final : public DetectionService {
   void refresh()
   {
     std::vector<NowPlayingState> out;
-    std::set<std::string> seen_app_ids;
+    // Sessions are identified by app id alone, and one app (a browser) can own
+    // several media sessions at once (two tabs, a podcast and a music tab).
+    // Caches must therefore be keyed by app *and* track, otherwise every
+    // refresh evicts the other tab's entry.
+    std::set<std::string> seen_artwork_keys;
     try {
       trace("get sessions begin");
       const auto sessions = manager_.GetSessions();
@@ -294,7 +309,8 @@ class SmtcService final : public DetectionService {
             // delay instead of on every 500 ms refresh.
             const std::string art_key =
                 st.title + '\x1f' + st.artist + '\x1f' + st.album;
-            ArtworkCache &cached = artwork_cache_[st.source_id];
+            const std::string cache_key = st.source_id + '\x1f' + art_key;
+            ArtworkCache &cached = artwork_cache_[cache_key];
             const int64_t now = steady_ms();
             if (cached.key == art_key &&
                 (!cached.uri.empty() || now < cached.retry_after_ms)) {
@@ -305,7 +321,8 @@ class SmtcService final : public DetectionService {
               cached.uri = st.artwork_uri;
               cached.retry_after_ms = st.artwork_uri.empty() ? now + kArtworkRetryMs : 0;
             }
-            seen_app_ids.insert(st.source_id);
+            seen_artwork_keys.insert(cache_key);
+            cached.last_seen_ms = now;
           }
         } catch (...) {
           // Metadata is best effort: a broken thumbnail must not kill the session.
@@ -321,15 +338,46 @@ class SmtcService final : public DetectionService {
 
         try {
           const auto timeline = session.GetTimelineProperties();
-          const auto pos = timeline.Position();
-          const auto end = timeline.EndTime();
-          st.position_ms = to_ms(pos);
-          const auto start = timeline.StartTime();
-          st.duration_ms = to_ms(end) - to_ms(start);
-          if (st.duration_ms < 0)
-            st.duration_ms = 0;
-          const auto last = timeline.LastUpdatedTime();
-          st.can_seek = to_ms(last.time_since_epoch()) > 0;
+          const int64_t raw_ms = to_ms(timeline.Position());
+          int64_t reported_duration = to_ms(timeline.EndTime()) - to_ms(timeline.StartTime());
+          if (reported_duration < 0)
+            reported_duration = 0;
+          const int64_t updated_wall_ms =
+              filetime_to_unix_ms(to_ms(timeline.LastUpdatedTime().time_since_epoch()));
+          st.can_seek = updated_wall_ms > 0;
+
+          // Players publish their timeline in coarse steps; see
+          // core/timeline.hpp for how the position is kept running between
+          // samples. The key keeps one estimate per session *and* track, so a
+          // browser with two tabs playing never mixes their positions.
+          const int64_t now = steady_ms();
+          const std::string anchor_key =
+              st.source_id + '\x1f' + st.title + '\x1f' + st.artist;
+
+          // Age of the reported position: the moment it was last true. A player
+          // that never refreshes its timeline keeps the play/seek timestamp.
+          int64_t sample_age_ms = -1;
+          if (updated_wall_ms > 0)
+            sample_age_ms = wall_ms() - updated_wall_ms;
+
+          TimelineSample sample;
+          sample.raw_ms = raw_ms;
+          sample.duration_ms = reported_duration;
+          sample.age_ms = sample_age_ms;
+          sample.paused = st.status == PlaybackStatus::Paused;
+          const auto resolved =
+              timeline_.update(anchor_key, sample, now, st.status == PlaybackStatus::Playing);
+          st.position_ms = resolved.position_ms;
+          st.duration_ms = resolved.duration_ms;
+
+          if (std::getenv("PRN_TRACE"))
+            std::fprintf(stderr,
+                         "[trace] timeline %s raw=%lld dur=%lld age=%lld pos=%lld status=%s\n",
+                         st.app_id.c_str(), static_cast<long long>(raw_ms),
+                         static_cast<long long>(reported_duration),
+                         static_cast<long long>(sample_age_ms),
+                         static_cast<long long>(resolved.position_ms),
+                         status_to_string(st.status));
         } catch (...) {
           st.position_ms = 0;
           st.duration_ms = 0;
@@ -368,14 +416,17 @@ class SmtcService final : public DetectionService {
           st.confidence = st.audio_level > 8 ? 0.9 : (st.status == PlaybackStatus::Playing ? 0.7 : 0.5);
       }
 
-      // Cached covers of sessions that went away must not linger.
+      // Cached covers of sessions that went away (or skipped to another track)
+      // must not linger, but a session that is only missing for a poll or two
+      // keeps its entry.
+      const int64_t stale_before = steady_ms() - kCacheRetentionMs;
       for (auto it = artwork_cache_.begin(); it != artwork_cache_.end();) {
-        if (seen_app_ids.count(it->first) == 0)
+        if (seen_artwork_keys.count(it->first) == 0 && it->second.last_seen_ms < stale_before)
           it = artwork_cache_.erase(it);
         else
           ++it;
       }
-
+      timeline_.expire(steady_ms(), kCacheRetentionMs);
     } catch (...) {
       // Manager disappeared (Shell restarted): mark the list empty.
     }
@@ -388,6 +439,20 @@ class SmtcService final : public DetectionService {
   static int64_t to_ms(const winrt::Windows::Foundation::TimeSpan &span)
   {
     return span.count() / 10000; // 100 ns ticks -> ms
+  }
+
+  static int64_t wall_ms()
+  {
+    using namespace std::chrono;
+    return duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count();
+  }
+
+  // Timeline timestamps are 100 ns ticks counted from 1601-01-01.
+  static int64_t filetime_to_unix_ms(int64_t ticks)
+  {
+    if (ticks <= 0)
+      return 0;
+    return ticks / 10000 - 11644473600000LL;
   }
 
   static std::string data_uri(const std::string &content_type, const uint8_t *data, size_t size)
@@ -497,8 +562,13 @@ class SmtcService final : public DetectionService {
     std::string key; // track the cached bitmap belongs to
     std::string uri; // empty when the player published no bitmap
     int64_t retry_after_ms{0};
+    int64_t last_seen_ms{0};
   };
   std::map<std::string, ArtworkCache> artwork_cache_;
+
+  // Free-running playback position per session and track; touched only on the
+  // worker thread. See core/timeline.hpp.
+  TimelineTracker timeline_;
 };
 
 std::unique_ptr<DetectionService> create_detection_service()

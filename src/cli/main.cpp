@@ -72,6 +72,7 @@ int main(int argc, char **argv)
 {
   bool watch = false;
   bool once = false;
+  bool all = false;
   int interval_ms = 500;
 
   for (int i = 1; i < argc; ++i) {
@@ -82,10 +83,13 @@ int main(int argc, char **argv)
       watch = true;
     } else if (std::strcmp(argv[i], "--once") == 0) {
       once = true;
+    } else if (std::strcmp(argv[i], "--all") == 0) {
+      all = true;
     } else if (std::strcmp(argv[i], "--interval") == 0 && i + 1 < argc) {
       interval_ms = std::atoi(argv[++i]);
     } else {
-      std::fprintf(stderr, "usage: %s [--version] [--once] [--watch [--interval ms]]\n", argv[0]);
+      std::fprintf(stderr, "usage: %s [--version] [--once] [--all] [--watch [--interval ms]]\n",
+                   argv[0]);
       return 2;
     }
   }
@@ -106,13 +110,32 @@ int main(int argc, char **argv)
   do {
     const auto candidates = service->poll(now_ms());
     const auto decision = selector.update(candidates, now_ms());
+    if (all) {
+      // One line per session, machine readable: browsers expose several
+      // sessions under one app id, and verifying timing needs each of them.
+      for (const auto &c : candidates) {
+        if (!c.valid)
+          continue;
+        std::printf("SESSION\t%s\t%s\t%s\t%lld\t%lld\t%s\t%s\n", c.source_id.c_str(),
+                    prn::status_to_string(c.status), c.title.c_str(),
+                    static_cast<long long>(c.position_ms), static_cast<long long>(c.duration_ms),
+                    c.app_id.c_str(), c.artist.c_str());
+      }
+      std::printf("END\n");
+      std::fflush(stdout);
+      if (once)
+        break;
+      std::this_thread::sleep_for(std::chrono::milliseconds(watch ? interval_ms : 1000));
+      continue;
+    }
     const prn::NowPlayingState *current = nullptr;
     for (const auto &c : candidates)
       if (c.valid && c.source_id == selector.current_source())
         current = &c;
     print_state(current ? *current : prn::NowPlayingState{}, lookup);
-    if (decision.changed)
-      std::fflush(stdout);
+    // Line-buffered output: a watcher has to see every poll as it happens, and
+    // a pipe would otherwise hold the position samples back for seconds.
+    std::fflush(stdout);
     if (once)
       break;
     std::this_thread::sleep_for(std::chrono::milliseconds(watch ? interval_ms : 1000));
