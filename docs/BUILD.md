@@ -42,6 +42,21 @@ cmake --install build --prefix "$env:ProgramData\obs-studio\plugins\playing-righ
 That copies `playing-right-now.dll` and `data/` next to it. Restart OBS and add
 the source **Playing Right Now**.
 
+### Packaging
+
+`tools\package-release.ps1` produces the complete Windows release set from a
+built tree: the plugin archive, the setup executable, `SHA256SUMS.txt` and
+`update-manifest.json`.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File tools\package-release.ps1 -BuildDir build
+```
+
+The setup executable needs Inno Setup 6 (`ISCC.exe`, found in the usual
+install locations or passed with `-Iscc <path>`). `tools\package-installer.ps1`
+builds only the installer from `tools\installer.iss`; `tools\package.ps1` builds
+only the archive.
+
 ### Running OBS for verification
 
 OBS must be started with the OBS binary directory as the process working

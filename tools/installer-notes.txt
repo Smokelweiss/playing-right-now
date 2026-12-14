@@ -1,0 +1,22 @@
+Playing Right Now - OBS Studio plugin
+=====================================
+
+Close OBS Studio before you continue.
+
+The setup copies the plugin into
+C:\ProgramData\obs-studio\plugins\playing-right-now\
+and OBS loads the DLL from there at startup. While OBS is running the file is
+locked, so setup can only replace it after OBS has exited.
+
+After the installation:
+  1. Start OBS Studio 33 or newer.
+  2. Add a source of type "Playing Right Now" to a scene.
+  3. Pick a theme in the source properties (default, minimal, square, ticker).
+
+Notes:
+  - Only 64-bit OBS Studio 33.0.0 or newer is supported.
+  - The uninstaller is registered in "Apps & features" as
+    "Playing Right Now (OBS Studio plugin)".
+  - Themes you add yourself under data\themes are not removed on uninstall.
+  - The installer does not install the optional browser extension; see
+    extension\README.md in the source repository for that.
