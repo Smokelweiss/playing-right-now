@@ -43,11 +43,37 @@ struct ExternalLookup {
 // verdict, which means the helper answered nothing useful.
 bool parse_helper_answer(const std::string &text, ExternalLookup &out);
 
+// Answer of the helper's window-title mode (see run_external_identify()).
+struct ExternalIdentify {
+  IdentifyVerdict verdict{IdentifyVerdict::Unknown};
+  // YouTube's own spelling of the video, set for Matched only.
+  std::string title;
+  // Diagnostic printed by the helper; empty when it kept quiet.
+  std::string error;
+  // The helper could not reach YouTube, so the verdict is not an answer about
+  // the video. Kept apart so an unreachable network never looks like a title
+  // that does not match.
+  bool transport_failure{false};
+};
+
+// Reads the helper's answer to an identify request: `identified` plus a title
+// line, `mismatched` or `unidentified`, then an optional diagnostic line and an
+// optional `transport` marker. Returns false when the first line is none of
+// those, e.g. when an older helper answered with a music verdict instead.
+bool parse_identify_answer(const std::string &text, ExternalIdentify &out);
+
 // Runs the lookup helper that sits next to the plugin and fills `out`.
 // Returns false when the helper is missing, cannot start, is cancelled or
 // prints no verdict; the caller then falls back to the in-process lookup.
 bool run_external_lookup(const std::string &title, const std::string &artist,
                          const std::atomic<bool> *cancel, ExternalLookup &out);
+
+// Asks the helper which video `page_title` names, given the length the media
+// session reports. Same contract as run_external_lookup(): false means the
+// caller has to look the video up in-process.
+bool run_external_identify(const std::string &page_title, const std::string &artist,
+                           int64_t duration_ms, const std::atomic<bool> *cancel,
+                           ExternalIdentify &out);
 
 // The helper itself disables delegation before it looks anything up, so a
 // mistake here can never spawn a chain of helper processes.

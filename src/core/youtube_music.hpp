@@ -40,6 +40,9 @@ struct YoutubeCandidate {
   // tutorials and ambient videos. A badge is enough to accept the track
   // without asking the player; its absence says nothing.
   bool music_badge{false};
+  // Clip length as printed under the thumbnail, in milliseconds; 0 when the
+  // renderer carried none (a live broadcast or a layout without a badge).
+  int64_t length_ms{0};
 };
 
 enum class LookupOutcome {
@@ -54,7 +57,7 @@ enum class LookupOutcome {
 std::string normalize_title(const std::string &text);
 
 // Parses "4:13" or "1:22:05" into milliseconds; 0 when the text has none.
-// Used only by tests and diagnostics that still show a clip length.
+int64_t parse_length_ms(const std::string &text);
 
 // Extracts regular video results from a (possibly truncated) search answer.
 // Shorts and other renderers are skipped; a candidate without a video id is
@@ -71,6 +74,34 @@ const YoutubeCandidate *best_search_match(const std::vector<YoutubeCandidate> &i
 
 // True for YouTube's music types; podcasts and unknown types are not music.
 bool music_video_type_is_music(const std::string &type);
+
+// Outcome of comparing a browser window title with the playing video.
+enum class IdentifyVerdict {
+  // A search result matches both the page title and the session length; its
+  // title is YouTube's own spelling of the video that is playing.
+  Matched,
+  // A search result matches the page title but its length contradicts the
+  // session: the active tab is not the video the media session is playing.
+  Mismatched,
+  // Nothing conclusive: no search result matched the page title, the renderer
+  // carried no length, or the network could not be asked.
+  Unknown
+};
+
+struct PageIdentity {
+  IdentifyVerdict verdict{IdentifyVerdict::Unknown};
+  std::string resolved_title;
+};
+
+// Decides which search result, if any, is the video a window title names. The
+// page title has to match (`best_search_match`) and the clip length has to
+// agree with the length the media session reports, because only the pair tells
+// the playing tab apart from another tab of the same browser. Search lengths
+// are printed in whole seconds, hence the tolerance.
+PageIdentity identify_page_candidate(const std::vector<YoutubeCandidate> &items,
+                                     const std::string &page_title,
+                                     const std::string &artist,
+                                     int64_t duration_ms);
 
 struct YoutubeVideoDetails {
   std::string video_id;
@@ -91,6 +122,20 @@ class YoutubeMusicLookup {
   // caller abandon a lookup when the OBS source is shutting down.
   LookupOutcome lookup_music(const std::string &title, const std::string &artist,
                              const std::atomic<bool> *cancel = nullptr);
+
+  // Resolves the title of the video a browser actually plays. `page_title` is
+  // the window caption without its site suffix and `duration_ms` the length
+  // the media session reports. Matched fills `title_out` with YouTube's own
+  // spelling; the caller then replaces the session title. Mismatched means the
+  // window title provably names another video.
+  //
+  // Blocking, like lookup_music(), and for the same reason: it runs on the
+  // polling thread only. Answers are cached per page title and length so a
+  // playing video is identified once, not once per poll.
+  IdentifyVerdict identify_video(const std::string &page_title,
+                                 const std::string &artist, int64_t duration_ms,
+                                 std::string &title_out,
+                                 const std::atomic<bool> *cancel = nullptr);
 
   bool is_music(const std::string &title, const std::string &artist,
                 const std::atomic<bool> *cancel = nullptr)
@@ -119,6 +164,17 @@ class YoutubeMusicLookup {
   // `transport_failure` separates "YouTube could not be asked" from "YouTube
   // answered but neither title nor player matched". Only the former backs off.
   int64_t next_retry_ms(int64_t now, bool conclusive, bool transport_failure);
+
+  // Window-title resolutions, keyed by page title and length. A Matched answer
+  // survives long (a video keeps its title); Mismatched and Unknown are
+  // retried sooner so a network hiccup cannot pin a verdict.
+  struct TitleCacheEntry {
+    IdentifyVerdict verdict{IdentifyVerdict::Unknown};
+    std::string title;
+    int64_t retry_after_ms{0};
+    int64_t last_used{0};
+  };
+  std::map<std::string, TitleCacheEntry> title_cache_;
 
   std::map<std::string, CacheEntry> cache_;
   int64_t tick_{0};

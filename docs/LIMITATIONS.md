@@ -18,10 +18,12 @@
 - Audio fingerprinting is not part of v1. (Future opt-in would use
   Chromaprint + AcoustID with the user's own key, non-commercial only.)
 - No telemetry, no crash reporting. The only outbound request is the optional
-  YouTube music check: when a browser session exposes no page category and the
+  YouTube check: when a browser session exposes no page category and the
   overlay is set to music only, the track title/artist is sent to
-  `youtube.com/youtubei` to read the video's music type. No cookies or account
-  data are involved (see Privacy in the README).
+  `youtube.com/youtubei` to read the video's music type. A browser whose
+  media-session title disagrees with its window caption sends the caption and
+  the session length instead, to find that video's own title. No cookies or
+  account data are involved (see Privacy in the README).
 - Music-only classification of such a session needs HTTPS. Windows uses the
   built-in WinHTTP client; Linux and macOS builds have no TLS client, so those
   ambiguous browser tracks are hidden rather than guessed. Web music services
@@ -32,6 +34,15 @@
 
 - SMTC exposes the "primary" session per app. Two simultaneous tabs in the same
   browser are not distinguishable; the browser's last focused session wins.
+- Firefox and LibreWolf pin the media-session title to the first video of a tab
+  while the tab moves on to another one: the artist, the length and the position
+  follow, the title does not. The plugin therefore compares the session with the
+  browser's window caption, which names the active tab, and asks YouTube for that
+  video by page title and session length before it replaces the title. The
+  caption is plain visible window text - no page content is read and no
+  extension is involved. Only the active tab can be identified this way, so
+  music playing in a background tab of a browser whose active tab is another
+  media page may still be shown with that page's title.
 - Some apps (older Electron builds, portable players) never register with SMTC.
   Use an HTTP adapter or the browser extension.
 - Audio level comes from Core Audio peak meters; it is sampled, not continuous,

@@ -314,6 +314,39 @@ std::string normalize_title(const std::string &text)
 }
 
 
+int64_t parse_length_ms(const std::string &text)
+{
+  if (text.empty() || text.size() > 12)
+    return 0;
+  int64_t total = 0;
+  int parts = 0;
+  std::size_t pos = 0;
+  while (true) {
+    const std::size_t colon = text.find(':', pos);
+    const std::size_t stop = colon == std::string::npos ? text.size() : colon;
+    if (stop == pos || stop - pos > 6)
+      return 0;
+    int64_t value = 0;
+    for (std::size_t i = pos; i < stop; ++i) {
+      const char c = text[i];
+      if (c < '0' || c > '9')
+        return 0;
+      value = value * 10 + (c - '0');
+    }
+    // "4:13", "05:43" or "1:22:05": at most hours, minutes and seconds, and
+    // each step folds the previous value into minutes.
+    if (parts >= 3)
+      return 0;
+    total = total * 60 + value;
+    ++parts;
+    if (colon == std::string::npos)
+      break;
+    pos = colon + 1;
+  }
+  return total * 1000;
+}
+
+
 std::vector<YoutubeCandidate> parse_search_results(const std::string &json)
 {
   static const std::regex kVideoId(R"re("videoId"\s*:\s*"([^"]+)")re");
@@ -322,6 +355,9 @@ std::vector<YoutubeCandidate> parse_search_results(const std::string &json)
   static const std::regex kChannel(
       R"re("(?:longBylineText|ownerText|shortBylineText)"\s*:\s*\{\s*"runs"\s*:\s*\[\s*\{\s*"text"\s*:\s*"((?:[^"\\]|\\.)*)")re");
   static const std::regex kMusicBadge(R"re("iconType"\s*:\s*"MUSIC")re");
+  // The clip length sits in the thumbnail overlay, after the video id and the
+  // title: `"lengthText":{"accessibility":{.."label":"4:13"},"simpleText":"4:13"}`.
+  static const std::regex kLengthText(R"re("([0-9]+(?::[0-9]+)+)")re");
 
   std::vector<YoutubeCandidate> out;
   const std::string marker = "\"videoRenderer\":";
@@ -349,6 +385,12 @@ std::vector<YoutubeCandidate> parse_search_results(const std::string &json)
     item.title = json_unescape(first_capture(block, kTitle));
     item.channel = json_unescape(first_capture(block, kChannel));
     item.music_badge = std::regex_search(block, kMusicBadge);
+    const std::size_t length_at = block.find("\"lengthText\"");
+    if (length_at != std::string::npos) {
+      const std::size_t stop = std::min(block.size(), length_at + 400);
+      item.length_ms =
+          parse_length_ms(first_capture(block.substr(length_at, stop - length_at), kLengthText));
+    }
     if (!item.video_id.empty())
       out.push_back(std::move(item));
   }
@@ -485,6 +527,48 @@ const YoutubeCandidate *best_search_match(const std::vector<YoutubeCandidate> &i
     }
   }
   return best;
+}
+
+PageIdentity identify_page_candidate(const std::vector<YoutubeCandidate> &items,
+                                     const std::string &page_title,
+                                     const std::string &artist, int64_t duration_ms)
+{
+  // Search results print the length in whole seconds, and the media session
+  // rounds its own value, so only a gap wider than a couple of seconds proves a
+  // different video.
+  constexpr int64_t kToleranceMs = 2000;
+
+  PageIdentity out;
+  if (page_title.empty() || duration_ms <= 0)
+    return out;
+
+  std::vector<YoutubeCandidate> same_length;
+  same_length.reserve(items.size());
+  for (const auto &item : items) {
+    if (item.video_id.empty() || item.length_ms <= 0)
+      continue;
+    const int64_t gap = item.length_ms > duration_ms ? item.length_ms - duration_ms
+                                                    : duration_ms - item.length_ms;
+    if (gap <= kToleranceMs)
+      same_length.push_back(item);
+  }
+  if (const YoutubeCandidate *match = best_search_match(same_length, page_title, artist)) {
+    out.verdict = IdentifyVerdict::Matched;
+    out.resolved_title = match->title;
+    return out;
+  }
+
+  // Nothing of the right length: when the page title itself is in the answer
+  // with another length, the window names a video the session is not playing.
+  const YoutubeCandidate *titled = best_search_match(items, page_title, artist);
+  if (titled && titled->length_ms > 0) {
+    const int64_t gap = titled->length_ms > duration_ms
+                            ? titled->length_ms - duration_ms
+                            : duration_ms - titled->length_ms;
+    if (gap > kToleranceMs)
+      out.verdict = IdentifyVerdict::Mismatched;
+  }
+  return out;
 }
 
 bool music_video_type_is_music(const std::string &type)
@@ -796,6 +880,144 @@ LookupOutcome YoutubeMusicLookup::lookup_music(const std::string &title,
   cache_[key] = {outcome, next_retry_ms(now, conclusive, transport_failure), tick_,
                  last_error_, transport_failure};
   return outcome;
+}
+
+IdentifyVerdict YoutubeMusicLookup::identify_video(const std::string &page_title,
+                                                   const std::string &artist,
+                                                   int64_t duration_ms,
+                                                   std::string &title_out,
+                                                   const std::atomic<bool> *cancel)
+{
+  title_out.clear();
+  const std::string normalized = normalize_title(page_title);
+  if (normalized.empty() || duration_ms <= 0)
+    return IdentifyVerdict::Unknown;
+
+  const std::string key = normalized + '\x1f' + std::to_string(duration_ms / 1000);
+  const int64_t now = now_ms();
+  ++tick_;
+
+  const auto cached = title_cache_.find(key);
+  if (cached != title_cache_.end()) {
+    cached->second.last_used = tick_;
+    if (cached->second.retry_after_ms == 0 || now < cached->second.retry_after_ms) {
+      title_out = cached->second.title;
+      return cached->second.verdict;
+    }
+  }
+
+  IdentifyVerdict verdict = IdentifyVerdict::Unknown;
+  bool transport_failure = false;
+  bool helper_ran = false;
+  std::string helper_error;
+  int last_status = 0;
+  int last_error_code = 0;
+  int last_count = 0;
+  std::string last_stage;
+  bool searched = false;
+
+  if (!kLookupSupported) {
+    // No TLS client: the caller keeps the session title, as documented.
+  } else if (now < suspended_until_ms_) {
+    title_cache_[key] = {IdentifyVerdict::Unknown, {}, suspended_until_ms_, tick_};
+    return IdentifyVerdict::Unknown;
+  } else {
+    ExternalIdentify external;
+    helper_ran =
+        external_lookup_enabled() &&
+        run_external_identify(page_title, artist, duration_ms, cancel, external);
+    if (helper_ran) {
+      verdict = external.verdict;
+      title_out = external.title;
+      helper_error = external.error;
+      transport_failure = verdict == IdentifyVerdict::Unknown && external.transport_failure;
+      searched = true;
+    } else if (cancel && cancel->load()) {
+      return IdentifyVerdict::Unknown;
+    } else {
+      // The helper is missing or older: ask YouTube from inside OBS. The
+      // artist-qualified query ranks the channel's upload first; a title-only
+      // query is the fallback when that answer carried no usable candidate.
+      auto search = [&](const std::string &query) {
+        std::string search_body =
+            R"({"context":{"client":{"clientName":"WEB","clientVersion":"2.20241201.00.00","hl":"en","gl":"US"}},"query":")";
+        search_body += jsonlite::escape(query);
+        search_body += R"(","params":"EgIQAQ%3D%3D"})";
+
+        const HttpResult answer =
+            http_post_json(kSearchUrl, search_body, kTimeoutMs, kSearchCap, cancel);
+        searched = true;
+        last_status = answer.status;
+        last_error_code = answer.error_code;
+        last_stage = answer.stage;
+        if (!answer.ok()) {
+          transport_failure = true;
+          return std::vector<YoutubeCandidate>{};
+        }
+        auto found = parse_search_results(answer.body);
+        last_count = static_cast<int>(found.size());
+        return found;
+      };
+
+      std::vector<YoutubeCandidate> items =
+          search(artist.empty() ? page_title : artist + " " + page_title);
+      if (cancel && cancel->load())
+        return IdentifyVerdict::Unknown;
+      PageIdentity identity =
+          identify_page_candidate(items, page_title, artist, duration_ms);
+      if (identity.verdict == IdentifyVerdict::Unknown && !artist.empty() && !transport_failure) {
+        items = search(page_title);
+        if (cancel && cancel->load())
+          return IdentifyVerdict::Unknown;
+        identity = identify_page_candidate(items, page_title, artist, duration_ms);
+      }
+      verdict = identity.verdict;
+      title_out = identity.resolved_title;
+    }
+  }
+
+  int64_t retry_after = 0;
+  if (verdict == IdentifyVerdict::Matched) {
+    // A video keeps its title, so the answer stays valid for the session.
+    consecutive_failures_ = 0;
+    suspended_until_ms_ = 0;
+    retry_after = 0;
+    last_error_.clear();
+  } else if (verdict == IdentifyVerdict::Mismatched) {
+    // YouTube answered; the window simply names another video. Not a network
+    // problem, so the breaker stays closed.
+    consecutive_failures_ = 0;
+    suspended_until_ms_ = 0;
+    retry_after = now + kInconclusiveRetryMs;
+    last_error_.clear();
+  } else {
+    retry_after = transport_failure ? next_retry_ms(now, false, true)
+                                    : now + kInconclusiveRetryMs;
+    if (!helper_error.empty()) {
+      last_error_ = "helper: " + helper_error;
+    } else {
+      char detail[256];
+      std::snprintf(detail, sizeof(detail),
+                    "window title search: HTTP %d (error %d, %s), %d candidate(s)%s",
+                    last_status, last_error_code,
+                    last_stage.empty() ? "ok" : last_stage.c_str(), last_count,
+                    searched ? "" : ", helper not installed");
+      last_error_ = detail;
+    }
+  }
+
+  if (title_cache_.size() >= kMaxCache) {
+    auto oldest = title_cache_.begin();
+    for (auto it = title_cache_.begin(); it != title_cache_.end(); ++it) {
+      if (it->first != key && it->second.last_used < oldest->second.last_used)
+        oldest = it;
+    }
+    if (oldest != title_cache_.end() && oldest->first != key)
+      title_cache_.erase(oldest);
+  }
+  title_cache_[key] = {verdict, title_out, retry_after, tick_};
+  last_unknown_transport_ = verdict == IdentifyVerdict::Unknown && transport_failure;
+  return verdict;
 }
 
 } // namespace prn

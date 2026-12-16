@@ -82,20 +82,23 @@ bool external_lookup_available()
   return attributes != INVALID_FILE_ATTRIBUTES && !(attributes & FILE_ATTRIBUTE_DIRECTORY);
 }
 
-bool run_external_lookup(const std::string &title, const std::string &artist,
-                         const std::atomic<bool> *cancel, ExternalLookup &out)
+namespace {
+
+// Starts the helper, writes `request` to it and collects its whole answer.
+// Returns false with `error` set when the helper is missing, cannot start, is
+// cancelled or times out.
+bool run_helper(const std::string &request, const std::atomic<bool> *cancel,
+                std::string &answer, std::string &error)
 {
-  out.outcome = LookupOutcome::Unknown;
-  out.error.clear();
-  if (!external_lookup_enabled() || title.empty())
-    return false;
+  answer.clear();
+  error.clear();
 
   const std::wstring exe = helper_path();
   if (exe.empty())
     return false;
   const DWORD attributes = GetFileAttributesW(exe.c_str());
   if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_DIRECTORY)) {
-    out.error = "helper not installed next to the plugin";
+    error = "helper not installed next to the plugin";
     return false;
   }
 
@@ -105,13 +108,13 @@ bool run_external_lookup(const std::string &title, const std::string &artist,
   HANDLE answer_read = nullptr;
   HANDLE answer_write = nullptr;
   if (!CreatePipe(&request_read, &request_write, &inherit, 0)) {
-    out.error = "helper pipes failed";
+    error = "helper pipes failed";
     return false;
   }
   if (!CreatePipe(&answer_read, &answer_write, &inherit, 0)) {
     CloseHandle(request_read);
     CloseHandle(request_write);
-    out.error = "helper pipes failed";
+    error = "helper pipes failed";
     return false;
   }
   // The child must inherit only the two ends it uses; an inherited copy of the
@@ -137,19 +140,17 @@ bool run_external_lookup(const std::string &title, const std::string &artist,
   if (!launched) {
     CloseHandle(request_write);
     CloseHandle(answer_read);
-    out.error = "helper did not start (error " +
+    error = "helper did not start (error " +
                 std::to_string(static_cast<int>(GetLastError())) + ")";
     return false;
   }
 
-  const std::string request = escape_line(title) + '\n' + escape_line(artist) + '\n';
   DWORD written = 0;
   const bool sent = WriteFile(request_write, request.data(),
                               static_cast<DWORD>(request.size()), &written, nullptr) &&
                     written == request.size();
   CloseHandle(request_write);
 
-  std::string answer;
   bool cancelled = false;
   bool timed_out = false;
   const ULONGLONG deadline = GetTickCount64() + kBudgetMs;
@@ -174,7 +175,7 @@ bool run_external_lookup(const std::string &title, const std::string &artist,
     terminate(process.hProcess);
     CloseHandle(process.hThread);
     CloseHandle(process.hProcess);
-    out.error = cancelled ? "helper cancelled" : "helper timed out";
+    error = cancelled ? "helper cancelled" : "helper timed out";
     return false;
   }
 
@@ -194,11 +195,62 @@ bool run_external_lookup(const std::string &title, const std::string &artist,
   CloseHandle(process.hProcess);
 
   if (!sent) {
-    out.error = "helper request not written";
+    error = "helper request not written";
+    return false;
+  }
+  return true;
+}
+
+} // namespace
+
+bool run_external_lookup(const std::string &title, const std::string &artist,
+                         const std::atomic<bool> *cancel, ExternalLookup &out)
+{
+  out.outcome = LookupOutcome::Unknown;
+  out.error.clear();
+  out.transport_failure = false;
+  if (!external_lookup_enabled() || title.empty())
+    return false;
+
+  std::string answer;
+  std::string error;
+  if (!run_helper(escape_line(title) + '\n' + escape_line(artist) + '\n', cancel, answer,
+                  error)) {
+    out.error = error;
     return false;
   }
   if (!parse_helper_answer(answer, out)) {
     out.error = "helper produced no verdict";
+    return false;
+  }
+  return true;
+}
+
+bool run_external_identify(const std::string &page_title, const std::string &artist,
+                           int64_t duration_ms, const std::atomic<bool> *cancel,
+                           ExternalIdentify &out)
+{
+  out.verdict = IdentifyVerdict::Unknown;
+  out.title.clear();
+  out.error.clear();
+  out.transport_failure = false;
+  if (!external_lookup_enabled() || page_title.empty() || duration_ms <= 0)
+    return false;
+
+  std::string request = "identify\n";
+  request += escape_line(page_title) + '\n' + escape_line(artist) + '\n';
+  request += std::to_string(duration_ms) + '\n';
+
+  std::string answer;
+  std::string error;
+  if (!run_helper(request, cancel, answer, error)) {
+    out.error = error;
+    return false;
+  }
+  // An older helper answers an identify request with a music verdict; that is
+  // no title, so the caller runs the lookup itself.
+  if (!parse_identify_answer(answer, out)) {
+    out.error = "helper produced no answer";
     return false;
   }
   return true;

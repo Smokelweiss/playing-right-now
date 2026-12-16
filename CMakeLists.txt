@@ -91,6 +91,7 @@ add_library(prn-core STATIC
   ${_http_sources}
   ${_lookup_process_sources}
   src/core/adapters.cpp
+  src/core/browser_title.cpp
   src/core/extension_state.cpp
   src/core/version.cpp
 )
@@ -98,7 +99,7 @@ target_include_directories(prn-core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_compile_definitions(prn-core PUBLIC "PRN_VERSION=\"${_version}\"")
 if(WIN32)
   target_compile_options(prn-core PUBLIC /utf-8)
-  target_link_libraries(prn-core PUBLIC winhttp ws2_32)
+  target_link_libraries(prn-core PUBLIC winhttp ws2_32 user32)
 endif()
 
 

@@ -12,6 +12,7 @@
 #include "obs/nowplaying_source.hpp"
 
 #include "core/adapters.hpp"
+#include "core/browser_title.hpp"
 #include "core/extension_state.hpp"
 #include "core/filter.hpp"
 #include "core/music_filter.hpp"
@@ -460,6 +461,9 @@ void worker_loop(SourceData *sd)
   // Per app: the title and artist that were on screen last, see the
   // canonicalisation in the poll loop.
   std::map<std::string, std::pair<std::string, std::string>> canonical_titles;
+  // Last window-title decision reported per source, so a video keeps its
+  // correction without a trace line on every poll.
+  std::map<std::string, std::string> logged_window_titles;
   // The raw spelling that was reported for a source when the canonicalisation
   // last logged it. A paused web player repeats its last title on every poll,
   // so without this the trace would repeat one line forever.
@@ -494,6 +498,8 @@ void worker_loop(SourceData *sd)
     std::string text = probe_label(st) + " src=" + st.source_id;
     text += " status=" + std::string(status_to_string(st.status));
     text += " audio=" + std::to_string(st.audio_level);
+    if (st.pid > 0)
+      text += " pid=" + std::to_string(st.pid);
     if (!st.media_type.empty())
       text += " media=" + st.media_type;
     if (!st.album.empty())
@@ -547,6 +553,76 @@ void worker_loop(SourceData *sd)
     const int64_t poll_cost = steady_ms() - poll_started;
     if (poll_cost >= 500)
       trace("poll: took " + std::to_string(poll_cost) + " ms");
+
+    // Firefox and LibreWolf keep the media-session title of the first video of
+    // a session while the tab moves on to another one (verified live: the
+    // artist, the length and the position change, the title stays). The
+    // window caption names the active tab, and a caption is plain visible
+    // text, not page content. A caption that disagrees with the session is
+    // checked against YouTube: a video with the same title and length replaces
+    // the stale one, a contradicting length proves the caption belongs to
+    // another tab, and an inconclusive answer still beats a title known to
+    // name something else.
+    for (auto &c : candidates) {
+      if (!c.valid || c.pid <= 0 || c.title.empty() || c.duration_ms <= 0)
+        continue;
+
+      std::vector<std::string> pages;
+      if (!browser_page_titles(c.pid, pages))
+        continue;
+
+      for (const auto &page : pages) {
+        if (normalize_title(page) == normalize_title(c.title)) {
+          // Nothing to correct: the caption still proves that this browser's
+          // window was found, which is what a later correction relies on.
+          if (logged_window_titles[c.source_id] != std::string("confirmed\x1f") + page) {
+            logged_window_titles[c.source_id] = std::string("confirmed\x1f") + page;
+            trace("candidate title confirmed by the window " + probe_label(c));
+          }
+          break;
+        }
+
+        std::string resolved;
+        const IdentifyVerdict verdict = sd->youtube_lookup.identify_video(
+            page, c.artist, c.duration_ms, resolved, &sd->stop);
+
+        const char *verdict_name = verdict == IdentifyVerdict::Matched
+                                       ? "matched"
+                                       : (verdict == IdentifyVerdict::Mismatched
+                                              ? "mismatched"
+                                              : "unidentified");
+        const std::string stamp = std::string(verdict_name) + '\x1f' + page + '\x1f' + c.title;
+        const bool report = logged_window_titles[c.source_id] != stamp;
+
+        if (verdict == IdentifyVerdict::Matched && !resolved.empty()) {
+          const std::string previous = c.title;
+          c.title = resolved;
+          if (report) {
+            logged_window_titles[c.source_id] = stamp;
+            trace("candidate title from the window " + probe_label(c) + ": '" + previous +
+                  "' -> '" + resolved + "'");
+          }
+          break;
+        }
+        if (verdict == IdentifyVerdict::Mismatched) {
+          if (report) {
+            logged_window_titles[c.source_id] = stamp;
+            trace("candidate title from the window '" + page + "': length does not match " +
+                  describe(c) + ", keeping '" + c.title + "'");
+          }
+          break;
+        }
+        // Unknown: no answer, so the caption is used as it is. It names a
+        // video the browser is showing, while the session title is known to
+        // lag behind.
+        if (report) {
+          logged_window_titles[c.source_id] = stamp;
+          trace("candidate title from the window " + probe_label(c) + ": caption '" + page + "'");
+        }
+        c.title = page;
+        break;
+      }
+    }
 
     // Web players rewrite their media title while a page loads: the first
     // report says "Never Gonna Give You Up (Official Video) (4K Remaster)"
@@ -797,6 +873,7 @@ void worker_loop(SourceData *sd)
       if (!still_known) {
         canonical_titles.erase(source_id);
         logged_variants.erase(source_id);
+        logged_window_titles.erase(source_id);
         dedupe_winner.erase(source_id);
       }
     }

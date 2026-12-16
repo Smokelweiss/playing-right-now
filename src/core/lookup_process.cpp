@@ -64,4 +64,59 @@ bool parse_helper_answer(const std::string &text, ExternalLookup &out)
   return true;
 }
 
+bool parse_identify_answer(const std::string &text, ExternalIdentify &out)
+{
+  std::string lines[4];
+  int found = 0;
+  std::size_t pos = 0;
+  while (found < 4 && pos <= text.size()) {
+    const std::size_t end = text.find('\n', pos);
+    std::string line =
+        text.substr(pos, end == std::string::npos ? std::string::npos : end - pos);
+    if (!line.empty() && line.back() == '\r')
+      line.pop_back();
+    lines[found++] = std::move(line);
+    if (end == std::string::npos)
+      break;
+    pos = end + 1;
+  }
+
+  out.verdict = IdentifyVerdict::Unknown;
+  out.title.clear();
+  out.error.clear();
+  out.transport_failure = false;
+  if (found == 0)
+    return false;
+
+  const std::string &verdict = lines[0];
+  if (verdict == "identified") {
+    // `identified` without a title line is no answer; the caller falls back.
+    if (found < 2 || lines[1].empty())
+      return false;
+    out.verdict = IdentifyVerdict::Matched;
+    out.title = lines[1];
+    if (found > 2)
+      out.error = lines[2];
+    if (found > 3 && lines[3] == "transport")
+      out.transport_failure = true;
+    return true;
+  }
+  if (verdict == "mismatched") {
+    out.verdict = IdentifyVerdict::Mismatched;
+    if (found > 1)
+      out.error = lines[1];
+    if (found > 2 && lines[2] == "transport")
+      out.transport_failure = true;
+    return true;
+  }
+  if (verdict == "unidentified") {
+    if (found > 1)
+      out.error = lines[1];
+    if (found > 2 && lines[2] == "transport")
+      out.transport_failure = true;
+    return true;
+  }
+  return false;
+}
+
 } // namespace prn
